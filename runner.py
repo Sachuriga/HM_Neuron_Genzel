@@ -155,10 +155,37 @@ POLL_SECONDS = 2.0                        # tree mode: how often jobs are checke
 FREQ = 30000
 
 
-def load_config():
+DEFAULT_CONFIG = Path.home() / "Desktop" / "hm_tracker_paths.txt"
+# Data roots (the folder holding the ip* folders) that use their own config on the
+# Desktop instead of hm_tracker_paths.txt. Matched on the folder name, any case.
+ROOT_CONFIGS = {"jacky_tetrodes": Path.home() / "Desktop" / "hm_tracker_paths_jacky.txt"}
+
+
+def config_for_root(root):
+    """The config file for a run on ``root`` (the folder holding the ip* folders).
+
+    HM_CONFIG_FILE wins, except when it is just the default Desktop file (the
+    GUI always passes its box, which holds the default): then a root listed in
+    ROOT_CONFIGS (e.g. Jacky_tetrodes) gets its own file."""
+    cfg = os.environ.get("HM_CONFIG_FILE", "").strip()
+    is_default = not cfg or os.path.normcase(os.path.abspath(cfg)) == \
+        os.path.normcase(str(DEFAULT_CONFIG))
+    if root is not None and is_default:
+        special = ROOT_CONFIGS.get(Path(root).name.lower())
+        if special is not None:
+            return str(special)
+    return cfg or str(DEFAULT_CONFIG)
+
+
+def load_config(root=None):
     """Locate and parse hm_tracker_paths.txt (KEY=VALUE lines). Exports every
-    key into os.environ so child steps inherit them, and returns the path."""
-    cfg = os.environ.get("HM_CONFIG_FILE") or str(Path.home() / "Desktop" / "hm_tracker_paths.txt")
+    key into os.environ so child steps inherit them, and returns the path.
+    ``root`` is the data folder holding the ip* folders (see config_for_root)."""
+    cfg = config_for_root(root)
+    if cfg != (os.environ.get("HM_CONFIG_FILE", "").strip() or str(DEFAULT_CONFIG)):
+        print(f"[CONFIG] Data folder '{Path(root).name}': using {cfg}")
+    # Exported so every step and worker started from here reads the same file.
+    os.environ["HM_CONFIG_FILE"] = cfg
     if not Path(cfg).is_file():
         print(f"[ERROR] Config file not found: {cfg}\n")
         print("Please create hm_tracker_paths.txt on your Desktop with lines like:")
@@ -1354,7 +1381,7 @@ def main():
         sys.exit(1)
     root = root.resolve()
 
-    config = load_config()
+    config = load_config(root)
     # after load_config(), so limits set in hm_tracker_paths.txt are the ones shown
     print(f"[CONFIG] Max CPU: {_int_env('MAX_CPU', MAX_CPU)}% | "
           f"Max GPU: {_int_env('MAX_GPU', MAX_GPU)}% | "
@@ -1683,7 +1710,7 @@ def _worker_main(argv):
             Path(marker).with_suffix(".pid").write_text(str(os.getpid()))
         except OSError:
             pass
-    load_config()                                          # inherit paths/FREQ/etc. into env
+    load_config(Path(ip).parent)                           # inherit paths/FREQ/etc. into env
     try:
         run_worker(Path(ip), Path(op), steps, sys.stdout)
     finally:

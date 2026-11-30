@@ -160,6 +160,8 @@ Copy the template to your Desktop (or point `HM_CONFIG_FILE` anywhere):
 cp examples/hm_tracker_paths.example.txt ~/Desktop/hm_tracker_paths.txt
 ```
 
+When the folder holding the `ip*` folders is named `Jacky_tetrodes`, the runner uses `~/Desktop/hm_tracker_paths_jacky.txt` instead (an `HM_CONFIG_FILE` other than the default Desktop file still wins). More such folders: `ROOT_CONFIGS` in `runner.py`.
+
 Format: `KEY=VALUE` lines, `#` comments; whitespace around `=` tolerated. **Every key is exported into the environment** for child steps; the same file is also passed via `--config` to the sorter (which parses its own keys from it). Recognised keys:
 
 ```text
