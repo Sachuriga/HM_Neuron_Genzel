@@ -230,3 +230,19 @@ def test_step_d_writes_only_the_cropped_video_and_keeps_frames_in_step(tmp_path)
         frames += 1
     assert (frames, int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))) == (5, 424)
     cap.release()
+
+
+def test_stitch_canvas_runs_at_the_camera_frame_rate(tmp_path):
+    """Without a rate ffmpeg's canvas is 25 fps: the stitch then dropped every sixth
+    camera frame and repeated another, so stitched frame i was not camera frame i."""
+    sys.path.insert(0, str(REPO / "src"))
+    sys.path.insert(0, str(REPO / "src" / "tracker"))
+    import join_views
+    from tools import vcodec
+    for cam in range(1, 13):
+        (tmp_path / f"eye{cam:02d}_x.mp4").write_bytes(b"")
+    encoder = vcodec.Encoder("libx264", [], [], "")
+    cmd = join_views.make_command(tmp_path, crop_x=104, crop_y=91, glob="eye*.mp4",
+                                  n_videos=12, encoder=encoder, hwaccel=[])
+    graph = cmd[cmd.index("-filter_complex") + 1]
+    assert graph.startswith("nullsrc=rate=30:size=2352x1424")

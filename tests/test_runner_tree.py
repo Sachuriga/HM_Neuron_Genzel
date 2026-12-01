@@ -125,7 +125,7 @@ def test_a_session_list_replaces_the_tree_walk(share, tmp_path, monkeypatch, cap
         return []
 
     monkeypatch.setattr(runner, "run_post_jobs", fake_run_post_jobs)
-    monkeypatch.setattr(runner, "load_config", lambda: "cfg.txt")
+    monkeypatch.setattr(runner, "load_config", lambda root=None: "cfg.txt")
     monkeypatch.setattr(sys, "argv", ["runner.py", str(share)])
     monkeypatch.setenv("HM_STEPS", "l")
     monkeypatch.setenv("HM_SESSIONS_FILE", str(list_file))
@@ -144,7 +144,7 @@ def test_old_step_r_runs_step_u(share, monkeypatch, typed, runs):
         return []
 
     monkeypatch.setattr(runner, "run_post_jobs", fake_run_post_jobs)
-    monkeypatch.setattr(runner, "load_config", lambda: "cfg.txt")
+    monkeypatch.setattr(runner, "load_config", lambda root=None: "cfg.txt")
     monkeypatch.setattr(sys, "argv", ["runner.py", str(share)])
     monkeypatch.setenv("HM_STEPS", typed)
     monkeypatch.delenv("HM_SESSIONS_FILE", raising=False)
@@ -166,7 +166,7 @@ def test_old_steps_c_and_a_are_retired(tmp_path, monkeypatch, capsys):
 
     monkeypatch.setattr(runner, "_run_per_op", fake_run_per_op)
     monkeypatch.setattr(runner, "clock_qc_after_sorting", lambda ops: None)
-    monkeypatch.setattr(runner, "load_config", lambda: "cfg.txt")
+    monkeypatch.setattr(runner, "load_config", lambda root=None: "cfg.txt")
     monkeypatch.setattr(sys, "argv", ["runner.py", str(tmp_path)])
     monkeypatch.setenv("HM_STEPS", "ca")
     monkeypatch.delenv("HM_SESSIONS_FILE", raising=False)

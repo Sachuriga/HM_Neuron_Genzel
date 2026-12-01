@@ -137,7 +137,7 @@ def test_a_worker_window_is_told_how_many_run_side_by_side(monkeypatch, tmp_path
     """`runner.py --worker ... <marker> <n>`: the worker's steps see HM_PARALLEL_JOBS=<n>."""
     monkeypatch.delenv("HM_PARALLEL_JOBS", raising=False)
     seen = {}
-    monkeypatch.setattr(runner, "load_config", lambda: "cfg.txt")
+    monkeypatch.setattr(runner, "load_config", lambda root=None: "cfg.txt")
     monkeypatch.setattr(runner, "run_worker", lambda ip, op, steps, out: seen.update(
         jobs=runner.os.environ.get("HM_PARALLEL_JOBS")))
     marker = tmp_path / "w.done"

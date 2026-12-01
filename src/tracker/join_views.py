@@ -27,6 +27,12 @@ if _SRC_DIR not in sys.path:
 from tools import vcodec, gpuslot
 
 
+# Frames per second of the eye cameras and of the stitched video. The inputs, the
+# canvas and the output must all use this one number: frame i of the stitched
+# video is then frame i of every camera (steps 4 and d rely on that).
+STITCH_FPS = 30
+
+
 def ffmpeg(cmd):
     """Run ffmpeg from an argument list (no shell), returning its exit code.
 
@@ -98,10 +104,13 @@ def make_command(path, crop_x=0, crop_y=0, dur=None, quiet=True, no_stats=False,
     # it too when the hardware can take all of them at once.
     hw = list(vcodec.select_decoder(videos) if hwaccel is None else hwaccel)
     for vp in videos:
-        cmd += hw + ['-r', '30', '-i', vp.as_posix()]
+        cmd += hw + ['-r', str(STITCH_FPS), '-i', vp.as_posix()]
 
-    # canvas
-    filt = f'nullsrc=size={canvas_w}x{canvas_h} [canvas0];'
+    # canvas. Its frame rate decides how many frames the stitched video gets, so it
+    # must be the cameras' 30 fps. Left out, ffmpeg makes a 25 fps canvas: every
+    # sixth camera frame was then dropped and, to fill 30 fps again, another one
+    # shown twice, so stitched frame i was camera frame i only half of the time.
+    filt = f'nullsrc=rate={STITCH_FPS}:size={canvas_w}x{canvas_h} [canvas0];'
 
     # position_assignment
     for n in range(len(videos)):
@@ -135,7 +144,7 @@ def make_command(path, crop_x=0, crop_y=0, dur=None, quiet=True, no_stats=False,
     cmd += ['-c:v', encoder.codec] + list(encoder.args)
     if not encoder.filter_chain:
         cmd += ['-pix_fmt', 'yuv420p']
-    cmd += ['-r', '30']
+    cmd += ['-r', str(STITCH_FPS)]
 
     # A truncated run is a benchmark, so keep it away from the real stitched.mp4 —
     # overwriting a finished hour-long stitch with 60 s would be an expensive slip.
