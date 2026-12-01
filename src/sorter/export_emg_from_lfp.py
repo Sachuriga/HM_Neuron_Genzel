@@ -377,6 +377,15 @@ def emg_from_recording(rec, work_fs=WORK_FS, emg_fs=EMG_FS, n_pick=N_PICK, skip=
     src_fs = rec.get_sampling_frequency()
 
     ch_ids = rec.get_channel_ids()
+    # skip holds channel ids. They are the column numbers, except for a .rec saved
+    # with only some tetrodes (open_rec gives those full-drive ids, e.g. NT2 = 4..7):
+    # then map them to columns. Its columns still come 4 per tetrode, in order.
+    try:
+        col_of = {int(c): k for k, c in enumerate(ch_ids)}
+    except (TypeError, ValueError):
+        col_of = None
+    if col_of is not None and list(col_of) != list(range(n_channels)):
+        skip = [col_of[int(c)] for c in skip if int(c) in col_of]
     picks = spread_channels(n_channels, n_pick=n_pick, skip=skip)
     if len(picks) < 2:
         raise ValueError(f"Need >= 2 channels for the EMG; got {picks} "

@@ -24,6 +24,13 @@ Three things ``se.read_spikegadgets`` (neo >= 0.14.5) does not do for our files:
 Columns come out in SpikeConfiguration document order (nTrode 1 ch 1..4,
 nTrode 2 ch 1..4, ...) with channel ids ``0..n-1`` — the export's column ids,
 i.e. nTrode ``k//4 + 1``, channel ``k%4 + 1``.
+
+4. Partial files ("save displayed channels only", e.g. Jacky_tetrodes: 19 of
+   32 tetrodes). Each packet holds only the saved channels, in the full
+   headstage's slot order; neo labels them in header order, which is wrong.
+   open_rec reorders them, and gives channel ids as on a full drive,
+   ``(nTrode - 1) * 4 + ch - 1``, so NT<t>ch<c> in the config keeps its meaning.
+   The nTrode of each column is in the ``ntrode`` property.
 """
 
 import warnings
@@ -62,18 +69,39 @@ def find_rec_files(folder, recursive=False):
                   key=lambda f: f.name)
 
 
-def read_spike_configuration(rec_file):
-    """The ``<SpikeConfiguration>`` element of the .rec's embedded XML header."""
+def read_configuration(rec_file):
+    """The root ``<Configuration>`` element of the .rec's embedded XML header."""
     with open(rec_file, "rb") as f:
         head = f.read(10_000_000)
     tag = b"</Configuration>"
     end = head.find(tag)
     if end < 0:
         raise RuntimeError(f"{Path(rec_file).name}: no </Configuration> in the header")
-    sconf = ET.fromstring(head[:end + len(tag)]).find("SpikeConfiguration")
+    return ET.fromstring(head[:end + len(tag)])
+
+
+def read_spike_configuration(rec_file):
+    """The ``<SpikeConfiguration>`` element of the .rec's embedded XML header."""
+    sconf = read_configuration(rec_file).find("SpikeConfiguration")
     if sconf is None:
         raise RuntimeError(f"{Path(rec_file).name}: no SpikeConfiguration in the header")
     return sconf
+
+
+def full_grid_ids(trodes, n_per_trode=4, n_trodes=32):
+    """Channel ids as on a full 32-tetrode drive: ``(nTrode - 1) * 4 + (ch - 1)``,
+    in SpikeConfiguration order — or None when the nTrodes do not fit that grid
+    (an id above 32, or not 4 channels each).
+
+    For a .rec saved with only some nTrodes (``saveDisplayedChanOnly``), these
+    ids keep NT<t>ch<c> in the config meaning that recording's nTrode t."""
+    ids = []
+    for t in trodes:
+        nt, chans = int(t.attrib["id"]), list(t)
+        if not (1 <= nt <= n_trodes) or len(chans) != n_per_trode:
+            return None
+        ids.extend((nt - 1) * n_per_trode + j for j in range(n_per_trode))
+    return ids if len(set(ids)) == len(ids) else None
 
 
 def packet_timestamps(neo_reader, start=0, stop=None, chunk=2_000_000):
@@ -215,7 +243,10 @@ def open_rec(rec_file, apply_raw_ref=True, interp=TRODES_INTERP):
     import spikeinterface.extractors as se
 
     rec_file = Path(rec_file)
-    sconf = read_spike_configuration(rec_file)
+    conf = read_configuration(rec_file)
+    sconf = conf.find("SpikeConfiguration")
+    if sconf is None:
+        raise RuntimeError(f"{rec_file.name}: no SpikeConfiguration in the header")
     if sconf.attrib.get("device", "intan") != "intan":
         raise NotImplementedError(f"{rec_file.name}: only Intan headstages are handled")
     trodes = list(sconf)
@@ -223,8 +254,14 @@ def open_rec(rec_file, apply_raw_ref=True, interp=TRODES_INTERP):
     hw = [h for _, h in order]
     n = len(hw)
 
+    # A .rec saved with "save displayed channels only" holds just the channels of
+    # the nTrodes in its header (e.g. 19 of 32 tetrodes), not all the headstage's.
+    hconf = conf.find("HardwareConfiguration")
+    n_full = int(hconf.attrib.get("numChannels", n)) if hconf is not None else n
+    partial = n < n_full and sorted(set(hw)) == sorted(hw) and max(hw) < n_full
+
     rec = se.read_spikegadgets(str(rec_file), stream_id="trodes")
-    if rec.get_num_channels() != n or sorted(hw) != list(range(n)):
+    if rec.get_num_channels() != n or not (partial or sorted(hw) == list(range(n))):
         raise RuntimeError(f"{rec_file.name}: expected hwChans 0..{n - 1}, neo gives "
                            f"{rec.get_num_channels()} channels")
 
@@ -258,7 +295,28 @@ def open_rec(rec_file, apply_raw_ref=True, interp=TRODES_INTERP):
     # valid, neo has labelled each slot with its true hwChan; otherwise (our files:
     # chanPerChip="0") the labels are wrong, so take the slot from the chip layout.
     cpc = int(sconf.attrib.get("chanPerChip", INTAN_CHANS_PER_CHIP))
-    if 0 < cpc <= n and n % cpc == 0:
+    new_ids = np.arange(n)
+    if partial:
+        # Only the saved channels are in each packet, in the full headstage's
+        # chip-interleaved slot order with the others left out. neo labels the
+        # columns in header order instead, so every label would be wrong: take
+        # column k = the k-th saved channel by slot. (Checked on Jacky_tetrodes
+        # Rat1 20201005: the 4 channels of each tetrode then correlate, 0.31 vs
+        # -0.01 between tetrodes; with neo's labels, 0.00 within.)
+        if n_full % INTAN_CHANS_PER_CHIP:
+            raise RuntimeError(f"{rec_file.name}: {n_full} channels do not fit "
+                               f"{INTAN_CHANS_PER_CHIP}-channel chips")
+        slot = _slot_of_hwchan(n_full, INTAN_CHANS_PER_CHIP)
+        column = {h: k for k, h in enumerate(sorted(hw, key=lambda h: slot[h]))}
+        neo_ids = list(rec.channel_ids)
+        ids = [neo_ids[column[h]] for h in hw]
+        grid = full_grid_ids(trodes)
+        if grid is not None:
+            new_ids = np.array(grid)
+        print(f"  {rec_file.name}: {n} of {n_full} channels saved "
+              f"({len(trodes)} nTrodes: {' '.join(t.attrib['id'] for t in trodes)})"
+              + ("; channel ids = (nTrode-1)*4 + ch-1" if grid is not None else ""))
+    elif 0 < cpc <= n and n % cpc == 0:
         ids = [str(h) for h in hw]
     else:
         if n % INTAN_CHANS_PER_CHIP:
@@ -268,7 +326,7 @@ def open_rec(rec_file, apply_raw_ref=True, interp=TRODES_INTERP):
         neo_ids = list(rec.channel_ids)
         ids = [neo_ids[slot[h]] for h in hw]
     rec = rec.select_channels(ids)
-    rec = rec.rename_channels(new_channel_ids=np.arange(n))
+    rec = rec.rename_channels(new_channel_ids=new_ids)
     rec.set_property("ntrode", [int(t.attrib["id"]) for t, _ in order])
     rec.set_property("hw_chan", hw)
 
