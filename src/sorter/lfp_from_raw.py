@@ -149,10 +149,12 @@ def build_lfp_from_raw(sessions, out_npy, output_rate=1500.0, n_jobs=None,
 
     recs, boundaries, start = [], [], 0
     n_ch = None
+    tetrode_of = None            # [(ntrode, channel)] per column, from the .rec header
     for s in sessions:
         raw = _open_raw(s["file"])
         if n_ch is None:
             n_ch = raw.get_num_channels()
+            tetrode_of = _column_tetrodes(raw)
         elif raw.get_num_channels() != n_ch:
             raise RuntimeError(f"{s['file'].name} has {raw.get_num_channels()} "
                                f"channels, the first session {n_ch}")
@@ -185,8 +187,25 @@ def build_lfp_from_raw(sessions, out_npy, output_rate=1500.0, n_jobs=None,
     with open(out_npy, "r+b") as f:
         f.write(header)
 
-    channel_map = [{"index": k, "ntrode": k // CH_PER_TETRODE + 1,
-                    "channel": k % CH_PER_TETRODE + 1,
+    channel_map = [{"index": k, "ntrode": tetrode_of[k][0], "channel": tetrode_of[k][1],
                     "source_file": sessions[0]["file"].name}
                    for k in range(n_ch)]
     return np.load(out_npy, mmap_mode="r"), fs, boundaries, channel_map
+
+
+def _column_tetrodes(raw):
+    """``[(ntrode, channel)]`` for each column of a raw recording.
+
+    A .rec carries each column's nTrode (open_rec); a full recording has them in
+    order (NT1 ch1..4, NT2, ...), but one saved with only some tetrodes (e.g.
+    Jacky_tetrodes: NT2, NT4, NT7, ...) does not, so the header's are used. A raw
+    .dat export has none: then column k is NT k//4+1, ch k%4+1, as always."""
+    n = raw.get_num_channels()
+    ntrodes = raw.get_property("ntrode")
+    if ntrodes is None:
+        return [(k // CH_PER_TETRODE + 1, k % CH_PER_TETRODE + 1) for k in range(n)]
+    out, seen = [], {}
+    for nt in (int(t) for t in ntrodes):
+        seen[nt] = seen.get(nt, 0) + 1
+        out.append((nt, seen[nt]))
+    return out

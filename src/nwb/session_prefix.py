@@ -14,10 +14,20 @@ from pathlib import Path
 
 _SESSION_RE = re.compile(r"(?P<rat>[A-Za-z]+\d+).*?(?P<dt>\d{8}_\d{6})")
 
+# A recording named with a date but no _HHMMSS time (Jacky_tetrodes, 2020:
+# "Rat_Hm_Ephys_Rat1_389236_20201005_postsleep") gets time 000000, so the prefix
+# keeps the <rat>_<YYYYMMDD>_<HHMMSS>_ shape every step looks for.
+_DATE_ONLY_RE = re.compile(r"(?P<rat>[A-Za-z]+\d+)(?:_.*?)?_(?P<date>(?:19|20)\d{6})(?!\d)")
+
+
+def _date_only_prefix(name) -> str:
+    m = _DATE_ONLY_RE.search(str(name))
+    return f"{m.group('rat')}_{m.group('date')}_000000_" if m else ""
+
 
 def _from_name(name: str) -> str:
     m = _SESSION_RE.search(str(name))
-    return f"{m.group('rat')}_{m.group('dt')}_" if m else ""
+    return f"{m.group('rat')}_{m.group('dt')}_" if m else _date_only_prefix(name)
 
 
 def file_prefix(output_folder) -> str:

@@ -161,6 +161,13 @@ DEFAULT_CONFIG = Path.home() / "Desktop" / "hm_tracker_paths.txt"
 ROOT_CONFIGS = {"jacky_tetrodes": Path.home() / "Desktop" / "hm_tracker_paths_jacky.txt"}
 
 
+def is_jacky_folder(*folders):
+    """True when any of the ip / op folders sits directly in a folder named
+    Jacky_tetrodes (any case): step 8 then also labels the NWB's channels from
+    her mapping sheets and adds her sleep scoring (src/nwb/add_jacky_labels.py)."""
+    return any(Path(f).resolve().parent.name.lower() == "jacky_tetrodes" for f in folders if f)
+
+
 def config_for_root(root):
     """The config file for a run on ``root`` (the folder holding the ip* folders).
 
@@ -593,6 +600,12 @@ def run_worker(ip, op, steps, out):
         if Path("./src/nwb/export_sleep_nwb.py").exists():
             log(out, "[STEP 8] Packaging sleep-scoring inputs into the session NWB...")
             run([PYTHON, "-u", "./src/nwb/export_sleep_nwb.py",
+                 "--input_folder", ip, "--output_folder", op], out=out)
+        # Jacky_tetrodes only: label the channels from her mapping sheets and add
+        # her TheStateEditor scoring (*eegstates.mat) to the NWB, at the LFP rate.
+        if is_jacky_folder(ip, op) and Path("./src/nwb/add_jacky_labels.py").exists():
+            log(out, "[STEP 8] Jacky_tetrodes: channel labels + her sleep scoring -> NWB...")
+            run([PYTHON, "-u", "./src/nwb/add_jacky_labels.py",
                  "--input_folder", ip, "--output_folder", op], out=out)
 
     # --- STEP d: DeepLabCut export + inference (extract frames -> run DLC -> write) ---
