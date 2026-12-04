@@ -182,7 +182,7 @@ SYNC_LEGACY=0            # 1 = old index-paired regression (reproduces pre-fix o
 DLC_CONFIG_PATH=         # path to the trained project's config.yaml; blank = export-only
 DLC_SHUFFLE=2
 DLC_CROP_CM=40           # box (cm) cut around the rat -> collected_frames_crop.mp4 (+ _crop_sr.mp4)
-DLC_CROP_SCALE=4         # the box is saved this many times larger (424 px), high quality
+DLC_CROP_SCALE=1         # 1 = camera's own scale (106 px, no enlarging); 4 = 424 px
 DLC_CROP_SR=1            # also write the super-resolved video (Real-ESRGAN, needs PyTorch); 0 = off
 DLC_SR_MODEL=            # realesr-general-x4v3.pth; blank = downloaded once into models/
 DLC_VIDEO=crop           # video DeepLabCut analyzes: crop (real pixels) or sr
@@ -441,7 +441,7 @@ Everything in `hm_tracker_paths.txt` is exported as env; these can also be set d
 | `DLC_CONFIG_PATH` | — (inference skipped) | step d part 2 |
 | `DLC_SHUFFLE` | 2 | step d part 2 |
 | `DLC_CROP_CM` | 40 | step d part 1 |
-| `DLC_CROP_SCALE` | 4 (1 = no enlarging) | step d part 1 |
+| `DLC_CROP_SCALE` | 1 (no enlarging; 4 = 424 px) | step d part 1 |
 | `DLC_CROP_SR` | 1 (0 = no super-resolved video) | step d part 1 |
 | `DLC_SR_MODEL` | — (auto-download to `models/`) | step d part 1 |
 | `DLC_VIDEO` | crop (`sr` = super-resolved) | step d part 2 |
@@ -759,12 +759,12 @@ Part 1 maps every tracked frame to the eye camera that captured it (1176×712 gr
 
 The box: `DLC_CROP_CM` / `--crop_cm`, default 40 cm ≈ 106 px. `Rat_X/Rat_Y` are mapped back from the stitched canvas into the eye frame (undoing the `join_views.py` crop of 104 / 91 px), at ≈ 2.6 eye px per cm (2352 px canvas = 9 m maze). Near a frame border the box is shifted back inside the frame, never padded. The box corner is stored per row as `crop_x0`, `crop_y0` (eye-frame px, after the 180° flip for the bottom row).
 
-Two videos come out, with the **same frames, order and size** (`DLC_CROP_SCALE` / `--crop_scale`, default 4 → 424×424 px), both encoded by ffmpeg as H.264 at CRF 12 (OpenCV's `mp4v` only when ffmpeg has no libx264) and both skipped by step 6's compression:
+Two videos come out, with the **same frames, order and size** (`DLC_CROP_SCALE` / `--crop_scale`, default 1 → 106×106 px, the camera's own scale; 4 → 424×424 px), both encoded by ffmpeg as H.264 at CRF 12 (OpenCV's `mp4v` only when ffmpeg has no libx264) and both skipped by step 6's compression:
 
-| File | How the 106 px box becomes 424 px | Use |
+| File | How the box is saved (when `crop_scale` > 1, enlarged) | Use |
 |---|---|---|
-| `collected_frames_crop.mp4` | Lanczos enlargement — **real camera pixels only** | measurements, DeepLabCut (default) |
-| `collected_frames_crop_sr.mp4` | Real-ESRGAN super-resolution (`realesr-general-x4v3`, `src/dlc/super_resolution.py`) | looking at the rat; sharper, but the extra detail is **drawn by the network**, not recorded (the camera has ≈ 2.6 px per cm) |
+| `collected_frames_crop.mp4` | as cut (scale 1) or Lanczos enlargement — **real camera pixels only** | measurements, DeepLabCut (default) |
+| `collected_frames_crop_sr.mp4` | Real-ESRGAN super-resolution (`realesr-general-x4v3`, `src/dlc/super_resolution.py`; always 4×, then resized to the saved size, so at scale 1 it is shrunk back to 106 px) | looking at the rat; sharper, but the extra detail is **drawn by the network**, not recorded (the camera has ≈ 2.6 px per cm) |
 
 The super-resolved video needs PyTorch (GPU when available, else CPU — slow) and the 5 MB model file, downloaded once into `<repo>/models/` or taken from `DLC_SR_MODEL`. `DLC_CROP_SR=0` / `--no-sr` skips it; when PyTorch or the model is missing it is skipped with a message and the plain video is still written. A point in either video maps back with `eye x = crop x / crop_scale + crop_x0` (`crop_pixel_to_eye_pixel` in `tracking_eyes.py`).
 

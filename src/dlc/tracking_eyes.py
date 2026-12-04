@@ -101,13 +101,14 @@ SR_VIDEO_NAME = "collected_frames_crop_sr.mp4"     # enlarged by the network
 SR_BATCH_SIZE = 32
 
 # The box is only about 106 px wide. That is every pixel the camera has of the
-# rat, so cropping loses nothing, but a picture that small is hard to look at
-# and a video encoder throws detail away, which hurts most on a tiny picture.
-# So each crop is enlarged before it is saved (4 x 106 = 424 px) and saved with
-# almost no compression. The plain video does this with Lanczos, which invents
-# nothing; the super-resolved video does it with a network (super_resolution.py).
-# 4 is also what that network enlarges by, so keep 4 unless you have a reason.
-DEFAULT_CROP_SCALE = 4
+# rat, so cropping loses nothing. By default the crop is saved at the camera's
+# own scale (1 -> 106 px, about 2.6 px per cm, same as the eye frame), so a
+# pixel in the cropped video is a pixel of the camera. It is saved with almost
+# no compression, because an encoder throws detail away, most on a tiny picture.
+# A larger crop_scale enlarges the box before it is saved (4 -> 424 px): the
+# plain video with Lanczos, which invents nothing, the super-resolved video
+# with a network (super_resolution.py) that always enlarges 4x.
+DEFAULT_CROP_SCALE = 1
 
 # libx264 quality: 0 = lossless, 23 = ffmpeg's default, 28 = what step 6 uses.
 # 12 looks the same as the original frames to the eye.

@@ -223,12 +223,12 @@ def test_step_d_writes_only_the_cropped_video_and_keeps_frames_in_step(tmp_path)
     assert not (op / T.SR_VIDEO_NAME).exists()          # stale video removed
     out = pd.read_csv(op / "s_Coordinates_Full_with_frames.csv")
     assert out["extracted_frame_idx"].notna().sum() == 5
-    assert out.loc[0, ["crop_x0", "crop_y0", "crop_scale"]].tolist() == [351, 547, 4]
+    assert out.loc[0, ["crop_x0", "crop_y0", "crop_scale"]].tolist() == [351, 547, 1]
     cap = cv2.VideoCapture(str(op / T.CROPPED_VIDEO_NAME))
     frames = 0
     while cap.read()[0]:
         frames += 1
-    assert (frames, int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))) == (5, 424)
+    assert (frames, int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))) == (5, 106)   # camera's own scale
     cap.release()
 
 

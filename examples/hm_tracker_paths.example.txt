@@ -69,8 +69,8 @@ LFP_FIX_DRY_RUN=0
 #                                                   recorded by the camera
 #                   Defaults to 40 (about 106 px, a whole rat).
 # DLC_CROP_SCALE  : how many times the box is enlarged before it is saved, as
-#                   high-quality H.264. 4 -> 424x424 px (keep 4: it is what the
-#                   network enlarges by).
+#                   high-quality H.264. 1 (default) = the camera's own scale,
+#                   no enlarging (106x106 px); 4 -> 424x424 px.
 # DLC_CROP_SR     : 1 = also write the super-resolved video (needs PyTorch;
 #                   uses the GPU when there is one). 0 = only the plain video.
 #                   The GUI's "also write the super-resolved video" box wins.
@@ -81,7 +81,7 @@ LFP_FIX_DRY_RUN=0
 DLC_CONFIG_PATH=
 DLC_SHUFFLE=2
 DLC_CROP_CM=40
-DLC_CROP_SCALE=4
+DLC_CROP_SCALE=1
 DLC_CROP_SR=1
 DLC_SR_MODEL=
 DLC_VIDEO=crop

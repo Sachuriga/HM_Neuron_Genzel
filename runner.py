@@ -621,12 +621,12 @@ def run_worker(ip, op, steps, out):
         except ValueError:
             log(out, f"[STEP d] DLC_CROP_CM='{crop_cm}' is not a number; using 40.")
             crop_cm = "40"
-        # DLC_CROP_SCALE = how many times that box is enlarged before it is saved
-        # (4 -> 424 px), so the rat is easy to see. 1 = the camera's own pixels.
-        crop_scale = os.environ.get("DLC_CROP_SCALE", "").strip() or "4"
+        # DLC_CROP_SCALE = how many times that box is enlarged before it is saved.
+        # 1 (default) = the camera's own pixels, no enlarging; 4 -> 424 px.
+        crop_scale = os.environ.get("DLC_CROP_SCALE", "").strip() or "1"
         if not crop_scale.isdigit() or int(crop_scale) < 1:
-            log(out, f"[STEP d] DLC_CROP_SCALE='{crop_scale}' is not a whole number >= 1; using 4.")
-            crop_scale = "4"
+            log(out, f"[STEP d] DLC_CROP_SCALE='{crop_scale}' is not a whole number >= 1; using 1.")
+            crop_scale = "1"
         export_cmd = [PYTHON, "-u", "./src/dlc/tracking_eyes.py",
                       "--input_folder", ip, "--output_folder", op,
                       "--crop_cm", crop_cm, "--crop_scale", crop_scale]
