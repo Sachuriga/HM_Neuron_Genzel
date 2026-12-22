@@ -186,6 +186,33 @@ def test_step_d_cropped_video_is_enlarged_and_maps_back(tmp_path):
     assert (frames, width) == (5, 424)
 
 
+def test_step_d_normalize_brightness_evens_out_dark_and_bright_crops():
+    """A dark and a bright copy of the same rat come out with nearly the same
+    lightness; size, type and a flat grey picture are left as they are."""
+    cv2 = pytest.importorskip("cv2")
+    np = pytest.importorskip("numpy")
+    sys.path.insert(0, str(REPO / "src" / "dlc"))
+    import tracking_eyes as T
+
+    rng = np.random.default_rng(0)
+    scene = rng.integers(60, 200, (106, 106, 3)).astype(np.float32)
+    scene[40:66, 30:76] = 20             # black hood
+    scene[45:60, 60:90] = 230            # white body
+    dark = np.clip(scene * 0.4, 0, 255).astype(np.uint8)
+    bright = np.clip(scene * 0.9 + 20, 0, 255).astype(np.uint8)
+
+    def lightness(picture):
+        return cv2.cvtColor(picture, cv2.COLOR_BGR2LAB)[:, :, 0].astype(float)
+
+    out_dark, out_bright = T.normalize_brightness(dark), T.normalize_brightness(bright)
+    assert out_dark.shape == dark.shape and out_dark.dtype == np.uint8
+    before = abs(lightness(dark).mean() - lightness(bright).mean())
+    after = abs(lightness(out_dark).mean() - lightness(out_bright).mean())
+    assert after < before / 4
+    flat = np.full((106, 106, 3), 128, np.uint8)
+    assert np.abs(T.normalize_brightness(flat).astype(int) - 128).max() <= 2
+
+
 # ------------------------------------------------------------------ tracker_gui
 def test_gui_keeps_a_character_split_between_two_reads_whole():
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")

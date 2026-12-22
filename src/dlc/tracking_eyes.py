@@ -174,6 +174,43 @@ def enlarge_crop(cropped: np.ndarray, scale: int) -> np.ndarray:
     return cv2.resize(cropped, (w * scale, h * scale), interpolation=cv2.INTER_LANCZOS4)
 
 
+# Brightness normalisation (optional, --normalize). Cameras and spots in the
+# maze differ in light, so the same rat looks dark in one crop and bright in
+# another, and a rat seen through a clear plastic wall is faint and grey. Each
+# saved picture is brought to the same brightness range: the lightness of the
+# middle of the crop (where the tracker put the rat) is stretched so its darkest
+# and brightest percent land on fixed values, then CLAHE raises local contrast,
+# which brings out a rat behind plastic. Only lightness changes; colour and
+# positions do not, so keypoints are unaffected.
+NORMALIZE_CENTER_FRACTION = 0.6        # middle part of the crop used to measure
+NORMALIZE_PERCENTILES = (1.0, 99.0)    # darkest / brightest percent measured
+NORMALIZE_TARGET = (15.0, 240.0)       # where those land (0-255 lightness)
+NORMALIZE_CLAHE_CLIP = 2.0
+NORMALIZE_CLAHE_TILES = 4
+
+
+def normalize_brightness(picture: np.ndarray) -> np.ndarray:
+    """The picture (BGR, uint8) with lightness brought to a common range.
+
+    Same size, type and colours as the input; only the L channel of Lab changes."""
+    lab = cv2.cvtColor(picture, cv2.COLOR_BGR2LAB)
+    lightness = lab[:, :, 0].astype(np.float32)
+    h, w = lightness.shape
+    margin_y = int(round(h * (1 - NORMALIZE_CENTER_FRACTION) / 2))
+    margin_x = int(round(w * (1 - NORMALIZE_CENTER_FRACTION) / 2))
+    middle = lightness[margin_y:h - margin_y, margin_x:w - margin_x]
+    low, high = np.percentile(middle, NORMALIZE_PERCENTILES)
+    if high - low < 1.0:        # a flat picture (all one grey, a black frame) is left alone
+        return picture
+    target_low, target_high = NORMALIZE_TARGET
+    lightness = (lightness - low) * (target_high - target_low) / (high - low) + target_low
+    lightness = np.clip(lightness, 0, 255).astype(np.uint8)
+    clahe = cv2.createCLAHE(clipLimit=NORMALIZE_CLAHE_CLIP,
+                            tileGridSize=(NORMALIZE_CLAHE_TILES, NORMALIZE_CLAHE_TILES))
+    lab[:, :, 0] = clahe.apply(lightness)
+    return cv2.cvtColor(lab, cv2.COLOR_LAB2BGR)
+
+
 def crop_pixel_to_eye_pixel(crop_x: float, crop_y: float, crop_x0: float, crop_y0: float,
                             scale: float = 1.0) -> Tuple[float, float]:
     """A point found in the (enlarged) cropped video, back in eye-frame pixels.
@@ -308,6 +345,7 @@ def process_tracking_data(
     crop_scale: int = DEFAULT_CROP_SCALE,
     super_resolve: bool = True,
     sr_model_path: Optional[str] = None,
+    normalize: bool = False,
 ):
     """Step d, part 1: one small picture of the rat per tracked frame.
 
@@ -322,7 +360,10 @@ def process_tracking_data(
 
     Both videos have the same frames, in the same order and at the same size, so
     frame i of either one belongs to the i-th CSV row that has extracted_frame_idx.
-    The whole eye frame is no longer saved (the old collected_frames.mp4)."""
+    The whole eye frame is no longer saved (the old collected_frames.mp4).
+
+    With normalize=True every saved picture (in both videos) goes through
+    normalize_brightness just before it is written."""
     ip_path = Path(input_dir)
     op_path = Path(output_dir)
     op_path.mkdir(parents=True, exist_ok=True)
@@ -384,6 +425,8 @@ def process_tracking_data(
             if picture.shape[0] != saved_size:
                 picture = cv2.resize(picture, (saved_size, saved_size),
                                      interpolation=cv2.INTER_AREA)
+            if normalize:
+                picture = normalize_brightness(picture)
             sr_writer.write(picture)
         sr_waiting.clear()
 
@@ -450,6 +493,8 @@ def process_tracking_data(
 
         # video 1: plain enlargement
         enlarged = enlarge_crop(cropped, crop_scale)
+        if normalize:
+            enlarged = normalize_brightness(enlarged)
         crop_writer.write(enlarged)
 
         # video 2: super-resolution, a batch of crops at a time
@@ -525,12 +570,16 @@ def main():
                         help="How many times the cropped box is enlarged before it is saved "
                              "(default: %(default)s; 1 = keep the camera's own pixels)")
 
+    parser.add_argument("--normalize", action="store_true",
+                        help="Bring every saved picture to the same brightness range "
+                             "(lightness stretch + CLAHE), in both videos")
+
     args = parser.parse_args()
 
     try:
         process_tracking_data(args.input_folder, args.output_folder, args.csv, args.fps,
                               args.show_stream, args.crop_cm, args.crop_scale,
-                              args.super_resolve, args.sr_model)
+                              args.super_resolve, args.sr_model, args.normalize)
     except Exception as e:
         print(f"Error: {e}")
         sys.exit(1)

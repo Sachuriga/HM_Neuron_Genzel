@@ -635,6 +635,11 @@ def run_worker(ip, op, steps, out):
         # over the config file. The model file comes from DLC_SR_MODEL.
         if _str_env("HM_DLC_CROP_SR", "DLC_CROP_SR", default="1").lower() in ("0", "false", "no", "off"):
             export_cmd.append("--no-sr")
+        # DLC_CROP_NORMALIZE=1 brings every saved crop (both videos) to the same
+        # brightness range (lightness stretch + CLAHE). Off by default, so videos
+        # stay comparable with crops (and models) made before this option.
+        if os.environ.get("DLC_CROP_NORMALIZE", "").strip().lower() in ("1", "true", "yes", "on"):
+            export_cmd.append("--normalize")
         run(export_cmd, out=out)
         # DLC_VIDEO = which of the two videos DeepLabCut reads: crop (real
         # pixels, default) or sr (super-resolved).
