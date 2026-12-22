@@ -34,6 +34,7 @@ if _SRC_DIR not in _sys.path:
 
 from tools import mask
 from stale_coords import drop_stale_with_frames      # beside this script, in src/tracker
+import trial_order                                    # beside this script, in src/tracker
 import cv2
 
 # Every frame is resized to this before detection, annotation and writing, so all
@@ -142,15 +143,21 @@ class ThreadedVideoWriter:
 
 # --- CLASS: Tracker ---
 class Tracker:
-    def __init__(self, vp, nl, out, metadata, onnx_weight):
-        '''Tracker class initialisations'''
+    def __init__(self, vp, nl, out, metadata, onnx_weight, detections=None):
+        '''Tracker class initialisations
+
+        detections: the DetectionLog of an earlier run over the same video. The
+        network is then not run again (tracking once more in the corrected order).'''
+        self.saved_detections = detections
+        self.detections = trial_order.DetectionLog()
         self.metadata = metadata 
         self.out_path = out 
         self.model_path = onnx_weight 
         threads = list()
         
         # Load Network in main thread context to ensure model loads correctly onto GPU/CPU
-        self.load_network(self.model_path)
+        if self.saved_detections is None:
+            self.load_network(self.model_path)
 
         session = threading.Thread(target=self.load_session, args=(vp, nl, 1, out))
         threads.append(session)
@@ -532,6 +539,7 @@ class Tracker:
         
         self.export_tracking_data()
         self.post_process_xlsx()
+        self.corrected_plan = trial_order.check(self)
 
         end = time.time()
         hours, rem = divmod(end - self.Start_Time, 3600)
@@ -850,6 +858,19 @@ class Tracker:
         thresh = cv2.dilate(thresh, None, iterations=3)
         return cv2.countNonZero(thresh) >= self.motion_skip_threshold
 
+    def _detect(self, frame):
+        """[(x1, y1, x2, y2, label, confidence, class id)] of this frame: from the
+        network, or from the detections of an earlier run over the same video."""
+        if self.saved_detections is not None:
+            return self.saved_detections.boxes(len(self.detections))
+        found = []
+        for r in self.model(frame, conf=0.7, verbose=False, imgsz=1280):
+            for box in r.boxes:
+                x1, y1, x2, y2 = box.xyxy[0].cpu().numpy().astype(int)
+                cls_id = int(box.cls[0])
+                found.append((x1, y1, x2, y2, self.model_names[cls_id], float(box.conf[0]), cls_id))
+        return found
+
     def cnn(self, frame):
         has_motion = self.compute_motion(frame)
 
@@ -863,23 +884,14 @@ class Tracker:
         detected_rat_body_this_frame = False
 
         if has_motion:
-            results = self.model(frame, conf=0.7, verbose=False, imgsz=1280)
-            current_boxes = []
-            for r in results:
-                boxes = r.boxes
-                for box in boxes:
-                    x1, y1, x2, y2 = box.xyxy[0].cpu().numpy().astype(int)
-                    confidence = float(box.conf[0])
-                    cls_id = int(box.cls[0])
-                    label = self.model_names[cls_id]
-                    centroid = (int((x1 + x2) / 2), int((y1 + y2) / 2))
-                    current_boxes.append((x1, y1, x2, y2, label, confidence, cls_id))
-
-                    if label == 'rat':
-                        rat_candidates.append((confidence, centroid, x1, y1, x2, y2))
-                        detected_rat_body_this_frame = True
-                    elif label == 'researcher':
-                        researcher_candidates.append((confidence, centroid, x1, y1, x2, y2))
+            current_boxes = self._detect(frame)
+            for x1, y1, x2, y2, label, confidence, cls_id in current_boxes:
+                centroid = (int((x1 + x2) / 2), int((y1 + y2) / 2))
+                if label == 'rat':
+                    rat_candidates.append((confidence, centroid, x1, y1, x2, y2))
+                    detected_rat_body_this_frame = True
+                elif label == 'researcher':
+                    researcher_candidates.append((confidence, centroid, x1, y1, x2, y2))
 
             # Only update cache when YOLO actually found something;
             # keeping stale boxes on missed frames prevents flash
@@ -930,6 +942,8 @@ class Tracker:
             self.last_rat_pos = self.Rat
         if self.all_researchers:
             self.last_researcher_pos = self.all_researchers[0]
+        self.detections.add(self.frame_time / 1000.0, has_motion, current_boxes if has_motion else [],
+                            self.Rat, self.all_researchers)
 
         # --- ACTIVE RAT POS (must be set before anything else uses it) ---
         active_rat_pos = self.Rat if self.Rat is not None else self.last_rat_pos
@@ -2071,6 +2085,17 @@ if __name__ == "__main__":
         
         # Optional renaming
         tracker.change_name_csv(out_p)
+
+        # The trials were clearly run in another order, or from other nodes, than the
+        # metafile says (trial_order.py): track again with the corrected plan, from the
+        # detections just made. The metafile in the ip folder is never changed.
+        if tracker.corrected_plan:
+            print("\n>> Tracking again with the corrected trial plan (no second detection run)...")
+            fixed = parse_metadata_xlsx(tracker.corrected_plan)
+            fixed.update(xlsx_src_path=tracker.corrected_plan, input_folder=in_p, trial_order_corrected=True)
+            tracker = Tracker(vp=vid_p, nl=node_list, out=out_p, metadata=fixed, onnx_weight=model_path,
+                              detections=tracker.detections)
+            tracker.change_name_csv(out_p)
         
         # Exit successfully
         print("Done.")

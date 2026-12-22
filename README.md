@@ -533,6 +533,22 @@ Runs the full detect → classify → trial-state-machine loop on the stitched v
 
 **At the end of the worker** (after 5/8/d/n, so DLC keypoints and step 8's LFP are already there), step 4 also runs the former steps **f** and **w** for that op folder: [fix the .txt timestamps](#step-4-end--fix-txt-unix-timestamps-former-step-f) and [write/refresh the session NWB](#step-4-end--nwb-packaging-former-step-w). The keys `f` and `w` are retired; a saved preset or `HM_STEPS` string containing them still works (without `4` in the selection it refreshes the NWB of every op target).
 
+#### Trial order check (part of step 4)
+
+After tracking, `src/tracker/trial_order.py` compares the whole session with `RecordingMeta.xlsx`: every moment the rat was put down (not seen for ≥ 8 s, then seen ≥ 90 px away, with a researcher near, and staying there) is matched against all planned trials at once, by start node and by the goal where the rat was last before it was picked up. The result is printed and written to `<op>/trial_order_check.txt`:
+
+- **as planned**;
+- **another order** — the rows are not in the order in which the trials were run (e.g. a log that numbers the trials per goal). Without a correction, trials are missed or get another trial's goal and type;
+- **wrong node** — the rat was put on a node that no other planned trial fits;
+- **unsure** — anything else, also when the number of put-downs differs from the number of trials. Never corrected: check by hand.
+
+| Setting (`hm_tracker_paths.txt`) | Default | Meaning |
+|---|---|---|
+| `TRIAL_ORDER_CHECK` | 1 | 0 = no check |
+| `TRIAL_ORDER_FIX` | 0 | 1 = when the match is clear (another order, wrong node), the session is tracked again with the corrected plan, from the detections just made (no second detection run). `RecordingMeta.xlsx` in the **op** folder then lists the trials as they were run, with the columns `planned_row`, `planned_start_node` and `start_node_used_because`; the one in the ip folder is never changed. Not done when the metafile has Special_Trials or Unnormal_Intervals, which name trials by number |
+
+On Rat6 20260720 and 20260721 all 50 put-downs are found and nothing else; with the rows of the metafile swapped or shuffled at random the order was right in 798 of 800 tries, and no wrong node was invented.
+
 ### Step 5 — Trial Plotting
 
 **Script:** `src/tracker/plot_trials.py`
