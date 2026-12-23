@@ -559,7 +559,7 @@ Instead of the stitched picture, step 4 can look at the 12 eye videos themselves
 
 | Part | What it does |
 |---|---|
-| `camera_clock.py` | Puts every camera on the ephys clock: its own time stamps (`.meta`), then the blue and red LED against the Trodes inputs, for each camera that sees them. The same frame number is 30 ms (start) to 87 ms (end) apart between cameras. The exposure runs over the picture in 29 ms; that is corrected per keypoint. Stops with a message when the cameras do not fit |
+| `camera_clock.py` | Puts every camera on the ephys clock: its own time stamps (`.meta`), then the blue and red LED against the Trodes inputs, for each camera that sees them. The same frame number is 30 ms (start) to 87 ms (end) apart between cameras. Blue gives the exact time, red only tells which blink it is. The exposure runs over the picture in 24 ms; that is corrected per keypoint. Stops with a message when the cameras do not fit |
 | `maze_geometry.py`, `src/tools/maze_calibration_2026.json` | Camera picture → maze in cm, with the height of the body part above the floor. Nodes are 36.3 cm apart. Each session is compared with reference pictures; a camera that hangs differently (> 6 px) stops the run |
 | `camera_tracker.py` | Outline detector on the cameras, 13 keypoints (`keypoints.py`) in every view of the rat, corrected maze picture |
 | `camera_fusion.py` | One rat out of all views. Each camera counts by the measured error of its keypoints (`src/dlc/measure_keypoint_certainty.py`), and hands over smoothly. **Position = neck**; **head direction** from snout, ears and midbrain, with its expected error |

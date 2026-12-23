@@ -68,14 +68,16 @@ def prepare(ip_folder, op_folder, stem, detector=None, keypoints=None, again=Fal
     kp = _setting("KEYPOINT_MODEL_PATH", keypoints, folder=True)
     votes = int(os.environ.get("KEYPOINT_MODELS", "").strip() or 1)
 
-    if saved.exists() and not again:
-        clock = camera_clock.SessionClock.load(saved)
-    else:
+    delay = g.data["exposure_delay_s_per_px"]
+    camera_delay = {int(q): v for q, v in g.data.get("camera_delay_s", {}).items()}
+    clock = camera_clock.SessionClock.load(saved) if saved.exists() and not again else None
+    if clock is None or clock.qc.get("calibration") != [delay, camera_delay_key(camera_delay)]:
         say("[cameras] putting the 12 cameras on the ephys clock ...", flush=True)
         try:
-            clock = camera_clock.fit_session(ip, g.data["exposure_delay_s_per_px"], {}, say=say)
+            clock = camera_clock.fit_session(ip, delay, camera_delay, say=say)
         except camera_clock.SyncError as e:
             raise SystemExit(f"\n*** The cameras cannot be put on the ephys clock: {e}\n*** Nothing was tracked.")
+        clock.qc["calibration"] = [delay, camera_delay_key(camera_delay)]
         clock.save(saved)
     q = clock.qc
     say(f"[cameras] clock: cameras {q['spread_ms']['start']:.0f} to {q['spread_ms']['end']:.0f} ms apart (corrected); "
@@ -109,6 +111,11 @@ def prepare(ip_folder, op_folder, stem, detector=None, keypoints=None, again=Fal
         np.savez_compressed(views, **z)
     v = dict(np.load(views))
     return CameraSource(camera_fusion.fuse(v, clock, time, g, say=say), g, clock, picture, start, cuts, v)
+
+
+def camera_delay_key(delays):
+    """The camera delays of the calibration in a form that a file gives back unchanged."""
+    return [round(1e6 * delays[q]) for q in sorted(delays)]
 
 
 def check_cameras(videos, g, say=print, limit=6.):

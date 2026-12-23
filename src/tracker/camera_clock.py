@@ -237,6 +237,9 @@ def fit_session(ip_folder, delay_per_px, camera_delay, threads=12, say=print):
     the Trodes inputs.
 
     delay_per_px, camera_delay: from the calibration file (the same in every session).
+    The blue LED gives the exact time. The red one only tells which blue blink it is: where both
+    shine on one spot the red signal has to be smoothed, and then the slow brightness changes
+    of the camera after each switch make it 10 to 15 ms late.
     Raises SyncError when the LEDs contradict each other or the clocks do not fit."""
     ip = Path(ip_folder)
     clocks = read_all_clocks(ip)
@@ -297,16 +300,16 @@ def fit_session(ip_folder, delay_per_px, camera_delay, threads=12, say=print):
         if np.abs(rest).max() > .03:
             raise SyncError(f"red and blue LED disagree by {1000 * rest[0]:.0f} / {1000 * rest[1]:.0f} ms (start / end)")
         blue = [v + turns * PERIOD["blue"] for v in blue]
-    every = np.array(blue + red)
-    o = np.median(every, 0)
-    per_cam = {q: 1000 * float(np.mean([v - o + (turns * PERIOD["blue"] if c == "blue" else 0) for (p, c), v in off.items() if p == q]))
-               for q in sorted({k[0] for k in off})}
+    exact = "blue" if len(blue) >= 2 else "red"
+    o = np.median(np.array(blue if exact == "blue" else red), 0)
+    per_cam = {q: 1000 * float(np.mean(v - o + (turns * PERIOD["blue"] if c == "blue" else 0)))
+               for (q, c), v in sorted(off.items()) if c == exact}
     slope = (o[1] - o[0]) / (b - a)
     cams = {q: (c.t - zero) + o[0] + slope * (c.t - zero - a) + camera_delay.get(q, 0.) for q, c in clocks.items()}
     n = min(map(len, cams.values()))
     first = np.array([cams[q][0] for q in sorted(cams)])
     last = np.array([cams[q][n - 1] for q in sorted(cams)])
-    qc = dict(leds=[f"{q} {c}" for q, c in sorted(fits)], hours=hours / 3600, offset_ms=(1000 * o).round(2).tolist(),
+    qc = dict(exact_time_from=exact, leds=[f"{q} {c}" for q, c in sorted(fits)], hours=hours / 3600, offset_ms=(1000 * o).round(2).tolist(),
               rate_ppm=round(1e6 * slope, 2), blue_whole_periods=turns,
               camera_error_ms={str(q): round(v, 2) for q, v in per_cam.items()},
               residual_ms={f"{q} {c}": round(1000 * f.resid_med_abs, 2) for (q, c), f in fits.items()},

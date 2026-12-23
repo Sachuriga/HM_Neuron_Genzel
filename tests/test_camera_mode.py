@@ -89,7 +89,7 @@ def test_two_leds_on_one_spot_are_separated():
 
 
 def _clock(offsets, n=3000):
-    return K.SessionClock({q: np.arange(n) / 30.006 + o for q, o in offsets.items()}, 4.81e-5)
+    return K.SessionClock({q: np.arange(n) / 30.006 + o for q, o in offsets.items()}, 3.96e-5)
 
 
 def test_frame_at_picks_the_nearest_picture_in_time():
