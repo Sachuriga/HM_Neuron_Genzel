@@ -28,6 +28,7 @@ import camera_fusion
 from maze_geometry import MazeGeometry
 
 FONT = cv2.FONT_HERSHEY_PLAIN
+STANDS_UP_CM = 11.          # shown in the video above this height of the neck (walking: 3 to 7 cm)
 
 
 def mode():
@@ -323,6 +324,8 @@ class CameraSource:
                 cv2.circle(w, (int(n[0]), int(n[1])), 4, (0, 255, 0), -1, cv2.LINE_AA)
         cv2.rectangle(w, (0, 0), (side - 1, side - 1), (200, 200, 200), 1)
         head = f"head {f.head_deg[i]:.0f} deg" if np.isfinite(f.head_deg[i]) else "head ?"
+        if f.neck_height[i] > STANDS_UP_CM:                   # NaN compares False
+            head += f"  up {f.neck_height[i]:.0f} cm"
         cv2.putText(w, f"cam {q}  {head}", (6, 15), FONT, .95, (0, 0, 0), 3, cv2.LINE_AA)
         cv2.putText(w, f"cam {q}  {head}", (6, 15), FONT, .95, (255, 255, 255), 1, cv2.LINE_AA)
         x, y = corner

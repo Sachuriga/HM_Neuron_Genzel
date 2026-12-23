@@ -517,6 +517,16 @@ def test_trials_in_another_order(tmp_path, monkeypatch, order):
     assert list(x.planned_row[:len(PLAN)].astype(int)) == [k + 1 for k in order]
 
 
+def test_an_old_corrected_plan_does_not_stay_behind(tmp_path, monkeypatch):
+    """Tracked with a wrong metafile, then the metafile was corrected by hand and the session tracked again."""
+    real = [PLAN[1], PLAN[2], PLAN[4], PLAN[5]]
+    w, plan = as_run(real), [("404", GOAL, 1), *real[1:]]
+    corrected(w, tmp_path, plan, monkeypatch)
+    assert (tmp_path / "cameras" / "trial_order" / "RecordingMeta.xlsx").exists()
+    t, r, report = corrected(w, tmp_path, real, monkeypatch)
+    assert "as planned" in report and not (tmp_path / "cameras" / "trial_order").exists()
+
+
 def test_unsure_is_only_reported(tmp_path, monkeypatch):
     """One put-down too few: no decision, the plan stays."""
     w = as_run(PLAN[:1] + PLAN[2:])

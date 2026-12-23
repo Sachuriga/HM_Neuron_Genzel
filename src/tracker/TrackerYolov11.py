@@ -1620,8 +1620,9 @@ class Tracker:
         fps = 1.0 / max(time_diff, 0.001)
 
         self.store_fps.append(fps)
-        cv2.putText(frame, "FPS: {:.2f}".format(fps), (970, 650), fontFace=FONT, fontScale=0.75, color=(240, 240, 240),
-                    thickness=1)
+        if self.cameras is None:          # with the separate cameras the rat was found before; this loop has no speed to show
+            cv2.putText(frame, "FPS: {:.2f}".format(fps), (970, 650), fontFace=FONT, fontScale=0.75, color=(240, 240, 240),
+                        thickness=1)
         self._emit_phase_debug(frame)
         
         if self.counter < len(self.goal_locations):

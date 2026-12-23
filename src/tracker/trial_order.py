@@ -58,6 +58,12 @@ def check(tracker):
 
 def _check(t):
     again = bool(t.metadata.get("trial_order_corrected"))
+    if not again:                      # a corrected plan of an earlier tracking no longer counts
+        old = Path(t.out_path) / "trial_order" / os.path.basename(t.xlsx_src_path or "RecordingMeta.xlsx")
+        if old.is_file():
+            old.unlink()
+            if not any(old.parent.iterdir()):
+                old.parent.rmdir()
     if not _on("TRIAL_ORDER_CHECK", True) or not len(t.detections):
         return None
     n = int(t.num_trials)
