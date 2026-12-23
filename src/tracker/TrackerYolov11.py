@@ -249,6 +249,7 @@ class Tracker:
             print(f"Using '{self.ts_column_name}' for summary timestamps.")
 
         self.frame_data_log = []
+        self.own_position = []        # frames whose Rat_X / Rat_Y is no node and no place from before
 
         self.run_vid()
     
@@ -516,6 +517,8 @@ class Tracker:
                 trial_num = self.trial_num
             else:
                 trial_num = np.nan
+            if self.Rat is not None and self.pos_centroid is self.Rat:
+                self.own_position.append(frame_itr)       # this position was seen in this very frame
             self.frame_data_log.append({
                 'Frame_Index': frame_itr,
                 'Trial_Num': trial_num,
@@ -645,7 +648,7 @@ class Tracker:
         n = len(self.cameras.neck_px)
         neck = self.cameras.neck_px[np.clip(i, 0, n - 1)]
         x, y = pd.to_numeric(df['Rat_X'], errors='coerce').to_numpy(float), pd.to_numeric(df['Rat_Y'], errors='coerce').to_numpy(float)
-        same = (i < n) & (np.abs(neck[:, 0] - x) <= 1) & (np.abs(neck[:, 1] - y) <= 1)     # NaN compares False
+        same = (i < n) & np.isin(i, self.own_position)
         df = df.assign(Rat_X=np.where(same, neck[:, 0].round(2), x), Rat_Y=np.where(same, neck[:, 1].round(2), y),
                        Rat_Measured=same.astype(int))
         df = pd.concat([df.reset_index(drop=True), extra.reset_index(drop=True)], axis=1)

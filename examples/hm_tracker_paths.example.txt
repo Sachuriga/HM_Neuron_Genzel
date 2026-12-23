@@ -47,6 +47,13 @@ TRODES_EXPORT_CMD=C:\Users\YOUR_NAME\Desktop\Trodes_2-8-1_Windows11\trodesexport
 # TRIAL_ORDER_FIX : 1 = when the trials were clearly run in another order, or from
 #                   another node, track again with the corrected plan (the metafile
 #                   in the ip folder is never changed). 0 = only report         [0]
+# TRACK_MODE      : stitched = step 4 finds the rat in stitched.mp4 (as always)
+#                   cameras  = on the 12 eye videos: every camera on the ephys clock,
+#                   true maze positions in cm, neck = position, head direction from
+#                   the keypoints. Needs step 2, not step 3 and not step d.  [stitched]
+# RAT_OUTLINE_PATH    : cameras: the outline detector (.pt)
+# KEYPOINT_MODEL_PATH : cameras: folder of the keypoint model (keypoints.json, .pt2)
+# KEYPOINT_MODELS     : cameras: how many of its networks vote                    [1]
 POST_JOBS=auto
 N_JOBS=auto
 MONITOR_SECONDS=30

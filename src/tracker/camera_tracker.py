@@ -334,6 +334,7 @@ def track_views(videos, frame_index, out_file, detector, keypoints, geometry=Non
     S = np.array(seen, np.float32).reshape(-1, 12)
     V = np.array(views, np.float64).reshape(-1, 7 + 3 * k)
     info = dict(start=start, stop=stop, detect_every=detect_every, points=keypoints.points,
+                error_at_certainty=keypoints.cfg.get("error_at_certainty"),
                 seconds=round(time.time() - t0, 1), clock={a: round(b, 1) for a, b in clock.items()},
                 keypoint_model=keypoints.cfg.get("source"), finds=len(S), views=len(V))
     np.savez_compressed(out_file, finds=S, view_frame=V[:, 0].astype(np.int32), view_camera=V[:, 1].astype(np.int8),
@@ -362,6 +363,6 @@ def new_keypoints(views_file, cuts_file, keypoints, say=print, batch=512):
         if a // batch % 40 == 0:
             say(f"[keypoints] {a}/{n}", flush=True)
     info = json.loads(str(v["info"]))
-    info.update(points=keypoints.points, keypoint_model=keypoints.cfg.get("source"))
+    info.update(points=keypoints.points, keypoint_model=keypoints.cfg.get("source"), error_at_certainty=keypoints.cfg.get("error_at_certainty"))
     v.update(view_xy=np.concatenate(XY).astype(np.float32), view_p=np.concatenate(P).astype(np.float32), info=json.dumps(info))
     np.savez_compressed(views_file, **v)

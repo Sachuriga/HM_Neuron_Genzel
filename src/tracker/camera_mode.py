@@ -173,7 +173,8 @@ class CameraSource:
         self.lengths = geometry.lengths_m()
 
     def look(self, i):
-        """(neck or None, [centres of researchers], found: is there a rat at all, [researcher boxes])"""
+        """(neck or None, [centres of researchers], found: is there a rat at all, [researcher boxes]).
+        A short gap that was filled (camera_fusion.FILL_S) counts as seen."""
         f = self.f
         if not 0 <= i < len(f.time):
             return None, [], False, []
@@ -182,7 +183,7 @@ class CameraSource:
         rat = None
         if not f.held[i] and np.isfinite(self.neck_px[i]).all():
             rat = (int(round(self.neck_px[i, 0])), int(round(self.neck_px[i, 1])))
-        return rat, centres, bool(f.found[i]), boxes
+        return rat, centres, bool(f.found[i]) or rat is not None, boxes
 
     # ------------------------------------------------------------- picture
     def draw(self, frame, i):
@@ -253,7 +254,7 @@ class CameraSource:
         j = np.where(ok, i, 0)
         nan = lambda a: np.where(ok, a[j], np.nan)
         d = {"MidBack_X": nan(self.back_px[:, 0]).round(2), "MidBack_Y": nan(self.back_px[:, 1]).round(2),
-             "Head_Direction_deg": nan(f.head_deg).round(1), "Rat_Certainty": nan(f.conf).round(3),
+             "Head_Direction_deg": nan(f.head_deg).round(1), "Head_Error_deg": nan(f.head_err).round(1), "Rat_Certainty": nan(f.conf).round(3),
              "Neck_From": np.where(ok, f.neck_from[j], 0), "Cameras_Used": np.where(ok, f.n_cams[j], 0),
              "Cameras_Apart_cm": nan(f.apart).round(2), "Rat_In_Hand": np.where(ok, f.held[j], False).astype(int)}
         return pd.DataFrame(d)
@@ -279,7 +280,7 @@ class CameraSource:
             t["Trial_Num"] = trial
         t.update({"neck_x_cm": f.neck[:, 0].round(2), "neck_y_cm": f.neck[:, 1].round(2),
                   "midback_x_cm": f.midback[:, 0].round(2), "midback_y_cm": f.midback[:, 1].round(2),
-                  "head_direction_deg": f.head_deg.round(1), "neck_from": f.neck_from, "head_from": f.head_from,
+                  "head_direction_deg": f.head_deg.round(1), "head_error_deg": f.head_err.round(1), "neck_from": f.neck_from, "head_from": f.head_from,
                   "certainty": f.conf.round(3), "cameras": f.n_cams, "cameras_apart_cm": f.apart.round(2),
                   "in_hand": f.held.astype(int)})
         for k, n in enumerate(f.points):

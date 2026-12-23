@@ -552,8 +552,10 @@ def run_worker(ip, op, steps, out):
                      "(step 4) and everything downstream of it will be skipped.")
 
     # --- STEP 4: tracker ---
-    if "4" in steps and (ip / "stitched.mp4").exists():
-        log(out, "[STEP 4] Running Tracker...")
+    # TRACK_MODE=cameras works on the 12 eye videos and needs no stitched.mp4.
+    on_cameras = _str_env("TRACK_MODE", default="stitched").lower() == "cameras"
+    if "4" in steps and (on_cameras or (ip / "stitched.mp4").exists()):
+        log(out, "[STEP 4] Running Tracker" + (" on the 12 separate cameras..." if on_cameras else "..."))
         run([PYTHON, "-u", "./src/tracker/TrackerYolov11.py", "--input_folder", ip,
              "--output_folder", op, "--onnx_weight", os.environ.get("ONNX_WEIGHTS_PATH", "")], out=out)
 
@@ -609,7 +611,10 @@ def run_worker(ip, op, steps, out):
                  "--input_folder", ip, "--output_folder", op], out=out)
 
     # --- STEP d: DeepLabCut, part 1 export eye frames, part 2 inference into the CSV ---
-    if "d" in steps and Path("./src/dlc/tracking_eyes.py").exists():
+    if "d" in steps and list(op.glob("*_tracking_geometry.json")):
+        log(out, "[STEP d] Not needed: this session was tracked on the separate cameras (TRACK_MODE=cameras), "
+                 "the keypoints are already in its CSV files.")
+    elif "d" in steps and Path("./src/dlc/tracking_eyes.py").exists():
         log(out, "[STEP d] Part 1: writing the eye-frame videos for DeepLabCut...")
         # DLC_CROP_CM = side (cm) of the box cut around the tracked rat. Part 1
         # writes only that box, twice: collected_frames_crop.mp4 (enlarged the
@@ -870,7 +875,9 @@ def compress_all_op_videos(op_dirs):
     # quality on purpose, and compressing them again would blur the rat.
     keep_as_is = {"__temp_compressed.mp4", "collected_frames_crop.mp4",
                   "collected_frames_crop_sr.mp4"}
-    todo = [(op, [f for f in sorted(op.glob("*.mp4")) if f.name not in keep_as_is])
+    # So is the video of cut-outs of TRACK_MODE=cameras: a better keypoint model can be run on it.
+    todo = [(op, [f for f in sorted(op.glob("*.mp4"))
+                  if f.name not in keep_as_is and not f.name.endswith("_rat_views.mp4")])
             for op in op_dirs]
 
     # Probe at the largest frame we actually have to encode: an old GPU can manage

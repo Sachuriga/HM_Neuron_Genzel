@@ -27,6 +27,12 @@ HELD = .08                 # this share of the rat's outline under a researcher:
 MIN_P = .30                # a keypoint below this certainty does not count
 SAME_RAT_CM = 14           # two views further apart are not the same animal (one is a mirror image)
 SPLIT_CM = 5               # neck further apart than this in two cameras: only the better view counts
+SURE_CM = 2.5              # only views with a neck this good say whether the cameras agree
+HEAD_MAX_ERROR = 35.       # degrees: a head direction with a larger expected error is left out
+RAMP = 8                   # frames in which a camera takes over from another one, so the position does not jump
+# Expected error (cm) of a keypoint at a given certainty, from 349 labelled frames that the networks
+# had not seen. A model folder can bring its own (keypoints.json: "error_at_certainty").
+ERROR_AT_CERTAINTY = ((0., .2, .35, .45, .55, .65, .75, .85, .95, 1.), (20., 10., 7., 5.5, 4.3, 2.9, 2.3, 1.2, .7, .55))
 FILL_S = .3                # gaps up to this long are filled
 MAX_SPEED = 300.           # cm/s: faster is a mistake
 RESEARCHER_CONF = .50
@@ -66,6 +72,7 @@ class Fused:
     apart: np.ndarray                             # cm between the necks of the cameras (NaN with one)
     held: np.ndarray                              # True: a rat, but in the hand of a researcher
     found: np.ndarray                             # True: a rat was found at all (also when held)
+    head_err: np.ndarray = None                   # expected error of the head direction (degrees; two of three frames are better)
     best_view: np.ndarray = None                  # row of the best camera view in the table of camera_tracker, -1 = none
     researchers: list = field(default_factory=list)      # per frame: [(x1, y1, x2, y2)] in the tracking picture
     info: dict = field(default_factory=dict)
@@ -150,7 +157,7 @@ def fuse(v, clock, time, geometry=None, say=print):
     out = Fused(points, np.asarray(time, float), np.full((n, k, 2), np.nan), np.zeros((n, k)), np.full((n, 2), np.nan),
                 np.zeros(n, np.int8), np.full((n, 2), np.nan), np.full(n, np.nan), np.zeros(n, np.int8), np.zeros(n),
                 np.zeros(n, np.int8), np.zeros(n, np.int16), np.full(n, np.nan), np.zeros(n, bool), np.zeros(n, bool),
-                np.full(n, -1))
+                np.full(n, np.nan), np.full(n, -1))
     order = np.lexsort((-score, F))
     order = order[usable[order]]
     starts = np.flatnonzero(np.r_[True, np.diff(F[order]) != 0]) if len(order) else np.zeros(0, int)
@@ -200,11 +207,13 @@ def fuse(v, clock, time, geometry=None, say=print):
             chosen[f] = best[1]
             last_f, last_c = f, centre[best[1][0]]
 
-    # --- merge the views of that place
+    # --- which views of that place agree?
     axis = lambda j: M[j, ix["neck"]] - M[j, ix["tailbase"]]
     before = None                                           # body axis of the last frame
     before_f = -10 ** 9
-    near_cm = .5 ** 2
+    table = info.get("error_at_certainty") or ERROR_AT_CERTAINTY
+    err = np.interp(p, *table)
+    used = {}
     for f in sorted(chosen):
         gr = np.array(chosen[f])
         out.found[f] = True
@@ -220,12 +229,22 @@ def fuse(v, clock, time, geometry=None, say=print):
                 if before is not None and f - before_f < 10:
                     s *= [1.5 if A[side].mean(0) @ before > 0 else .67, 1.5 if A[~side].mean(0) @ before > 0 else .67]
                 gr = gr[side] if s[0] >= s[1] else gr[~side]
+            sure = err[gr, ix["neck"]] <= SURE_CM
             nk = M[gr, ix["neck"]]
-            d = np.hypot(*(nk - nk[0]).T)
-            out.apart[f] = d.max() if len(gr) > 1 else np.nan
+            d = np.hypot(*(nk - nk[np.argmax(sure)]).T)     # from the best sure view (from the best one if none is sure)
+            if sure.sum() > 1:
+                out.apart[f] = d[sure].max()
             gr = gr[d <= SPLIT_CM]
-        var = near_cm + (.010 * away[gr]) ** 2              # height of the back is not exact: worse far from the camera
-        w = np.where(p[gr] >= MIN_P, p[gr] ** 2, 0) / var[:, None]
+        used[f] = gr
+        a = axis(gr[0])
+        if np.isfinite(a).all() and mean_p[gr[0]] > .5:
+            before, before_f = a / (np.linalg.norm(a) + 1e-9), f
+
+    # --- merge them; a camera that comes in or drops out does so within RAMP frames
+    ramp = _ramps(used, F, Q, err)
+    for f, gr in used.items():
+        var = err[gr] ** 2 + (.010 * away[gr][:, None]) ** 2     # height of the back is not exact: worse far from the camera
+        w = np.where(p[gr] >= MIN_P, ramp[gr][:, None], 0) / var
         s = w.sum(0)
         with np.errstate(invalid="ignore", divide="ignore"):
             out.xy[f] = (np.nan_to_num(M[gr]) * w[..., None]).sum(0) / s[:, None]
@@ -233,11 +252,8 @@ def fuse(v, clock, time, geometry=None, say=print):
         out.n_cams[f] = len(gr)
         out.cams[f] = np.bitwise_or.reduce(1 << (Q[gr] - 1))
         out.best_view[f] = gr[0]
-        a = axis(gr[0])
-        if np.isfinite(a).all() and mean_p[gr[0]] > .5:
-            before, before_f = a / (np.linalg.norm(a) + 1e-9), f
     _clean(out, ix)
-    _head(out, ix)
+    _head(out, ix, table)
     out.researchers = researchers(v["finds"], g, n, info["detect_every"])
     out.info = info
     s = out.found
@@ -245,6 +261,29 @@ def fuse(v, clock, time, geometry=None, say=print):
         say(f"[fusion] rat found in {s.sum()} of {n} frames, in the hand in {(out.held & s).sum()}; neck seen {np.mean(out.neck_from[s] == SEEN):.1%}, "
             f"from other points {np.mean(out.neck_from[s] == FROM_OTHER_POINTS):.1%}; two or more cameras {np.mean(out.n_cams[s] > 1):.0%}")
     return out
+
+
+def _ramps(used, F, Q, err):
+    """Weight 0..1 of every used view: grows after its camera starts to see the rat and falls before
+    it stops. With one camera alone it has no effect. Also evens out `err` over neighbouring frames of
+    the same camera (in place), so that one unsure frame does not move the position."""
+    ramp = np.ones(len(F))
+    if not used:
+        return ramp
+    rows = np.concatenate(list(used.values()))
+    for q in np.unique(Q[rows]):
+        r = rows[Q[rows] == q]
+        r = r[np.argsort(F[r])]
+        cut = np.flatnonzero(np.diff(F[r]) > 1) + 1
+        for run in np.split(r, cut):
+            n = len(run)
+            k = np.arange(n)
+            ramp[run] = np.minimum(1, (np.minimum(k, n - 1 - k) + 1) / RAMP)
+            logs = np.log(err[run])
+            total = np.cumsum(np.vstack([np.zeros((1, err.shape[1])), logs]), 0)
+            a, b = np.maximum(k - 3, 0), np.minimum(k + 4, n)
+            err[run] = np.exp((total[b] - total[a]) / (b - a)[:, None])
+    return ramp
 
 
 def _runs(mask):
@@ -306,12 +345,13 @@ def _clean(o, ix):
             o.neck_from[:] = src
 
 
-def _head(o, ix):
-    """Best turn of the mean head onto snout, ears and midbrain."""
+def _head(o, ix, table=ERROR_AT_CERTAINTY):
+    """Best turn of the mean head onto snout, ears and midbrain, each point counted by its expected error."""
     names = list(HEAD)
     T = np.array([HEAD[k] for k in names])
     X = o.xy[:, [ix[k] for k in names]]
-    w = np.where((o.p[:, [ix[k] for k in names]] >= MIN_P) & np.isfinite(X).all(2), o.p[:, [ix[k] for k in names]] ** 2, 0)
+    ph = o.p[:, [ix[k] for k in names]]
+    w = np.where((ph >= MIN_P) & np.isfinite(X).all(2), np.interp(ph, *table) ** -2., 0)
     X = np.nan_to_num(X)
     s = np.maximum(w.sum(1), 1e-9)[:, None]
     ct = (w[..., None] * T).sum(1) / s
@@ -320,14 +360,16 @@ def _head(o, ix):
     dot = (w * (A * B).sum(2)).sum(1)
     cross = (w * (A[..., 0] * B[..., 1] - A[..., 1] * B[..., 0])).sum(1)
     turn = np.arctan2(cross, dot)                                      # picture axes, y down
-    spread = np.sqrt((w * (A ** 2).sum(2)).sum(1) / s[:, 0])           # how far apart the points used are (cm)
+    lever = (w * (A ** 2).sum(2)).sum(1)
+    spread = np.sqrt(lever / s[:, 0])                                  # how far apart the points used are (cm)
+    err = np.degrees(np.maximum(lever, 1e-6) ** -.5)                   # from the expected errors of the points
     c, sn = np.cos(turn), np.sin(turn)
     R = np.stack([np.stack([c, -sn], 1), np.stack([sn, c], 1)], 1)
     rest = np.sqrt((w * ((np.einsum("nij,nkj->nki", R, A) - B) ** 2).sum(2)).sum(1) / s[:, 0])
     body = o.neck - o.midback
     fwd = np.stack([c, sn], 1)
     cosb = (fwd * body).sum(1) / (np.linalg.norm(body, axis=1) + 1e-9)
-    ok = ((w > 0).sum(1) >= 2) & (spread > 1.0) & (rest < 1.6) & ~(cosb < -.75)      # a rat cannot turn its head all the way back
+    ok = ((w > 0).sum(1) >= 2) & (spread > 1.0) & (rest < 1.6) & (err < HEAD_MAX_ERROR) & ~(cosb < -.75)      # a rat cannot turn its head all the way back
     z = np.where(ok, np.exp(1j * turn), np.nan)
     src = np.where(ok, SEEN, NONE).astype(np.int8)
     i = np.flatnonzero(ok)                                             # single frame more than 60 degrees off both neighbours
@@ -341,6 +383,8 @@ def _head(o, ix):
             f = (o.time[s_:e] - o.time[s_ - 1]) / (o.time[e] - o.time[s_ - 1])
             z[s_:e] = z[s_ - 1] * np.exp(1j * np.angle(z[e] * np.conj(z[s_ - 1])) * f)
             src[s_:e] = FILLED
+            err[s_:e] = max(err[s_ - 1], err[e])
+    o.head_err = np.where(src > 0, err, np.nan)
     o.head_deg[:] = np.degrees(-np.angle(z)) % 360                    # minus: y goes down in the picture
     o.head_from[:] = src
 
