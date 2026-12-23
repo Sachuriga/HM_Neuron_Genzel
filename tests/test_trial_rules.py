@@ -338,6 +338,21 @@ def test_ten_minute_trials_and_the_lockout_after_them(tmp_path, kind):
     assert len(got) == 2 and r["table"].Trial_Num.max() == 3 and t2 < w.t             # the third one runs until the end of the video
 
 
+def test_ten_minutes_end_also_when_the_rat_was_just_picked_up(tmp_path):
+    """Rat6, 13 July 2026, trial 14: picked up 0.9 s before the ten minutes were over."""
+    w = World().stay(5, "205", person="205")
+    t1 = w.put("205")
+    w.walk(way("205", GOAL)).stay(4, GOAL)
+    w.run_for(t1 + 599 - w.t, way(GOAL, "205"))
+    w.stay(20)                                               # in the hand of a researcher, nobody sees it
+    t2 = w.put("417")
+    w.walk(way("417", GOAL)).stay(4, GOAL)
+    t = track(w, metafile(tmp_path / "ip", ["205", "417"], [GOAL] * 2, [4, 1]), tmp_path / "op", "cameras")
+    a, b = trials(summary(t, tmp_path / "op"))
+    assert a[2] == "NGL 10min timeout" and abs(a[1] - a[0] - 600) < 1
+    assert b[2] == "normal reached goal" and abs(b[0] - t2) < .5
+
+
 def test_ten_minutes_without_the_goal_ends_when_the_rat_is_taken(tmp_path):
     w = World().stay(5, "205", person="205")
     t0 = w.put("205")

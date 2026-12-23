@@ -1116,6 +1116,15 @@ class Tracker:
                         else:
                             self.researcher_goal_timer = 0.0
 
+        # Separate cameras: the ten minutes of a new goal trial end also while no rat is seen
+        # (picked up just before); else the trial stays open until the next put-down.
+        if self.cameras is not None and self.record_detections and not detected_rat_body_this_frame \
+                and self.NGL and self.reached and (self.trial_num + 1) not in self.special_start_seconds \
+                and self.timer(start=self.start_time) >= 10 and not self.check_immunity():
+            self.NGL = False
+            self.reached = False
+            self.end_trial(reason="NGL 10min timeout")
+
         # --- RESEARCHER AT GOAL: 30-second force-end (closest to GOAL) ---
         # Skip only when the next trial is special-scheduled.
         _schedule_only_30 = (self.trial_num + 1) in self.special_start_seconds
