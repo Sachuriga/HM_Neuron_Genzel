@@ -179,6 +179,23 @@ def test_short_gaps_are_filled_and_marked_long_ones_stay_empty(g, run):
     assert (o.neck_from[42:58] == CF.NONE).all() and np.isnan(o.neck[42:58]).all()
 
 
+def test_the_shown_camera_does_not_flip_at_a_seam(g, run):
+    """Two cameras see the rat about equally well and the better one alternates with every picture: the
+    video stays with one. It changes once when first one, then the other sees it badly."""
+    clock, time, path = run
+    v = _views(g, clock, path, lambda t: 0., (3, 4), time)
+    odd = (v["view_frame"] % 2 == 1) == (v["view_camera"] == 3)
+    v["view_conf"], v["view_p"] = np.where(odd, .95, .8), v["view_p"] - np.where(odd, 0., .06)[:, None]
+    changes = lambda o: int((np.diff(o.main_cam[o.found]) != 0).sum())
+    shown = lambda o: v["view_camera"][o.best_view[o.found]]
+    o = CF.fuse(v, clock, time, g, say=None)
+    assert changes(o) == 0 and (shown(o) == o.main_cam[o.found]).all()
+    bad = (v["view_frame"] >= 45) == (v["view_camera"] == 3)
+    v["view_p"] = np.where(bad[:, None], .68, v["view_p"])
+    o = CF.fuse(v, clock, time, g, say=None)
+    assert changes(o) == 1 and 40 <= np.flatnonzero(np.diff(o.main_cam))[0] <= 50
+
+
 def test_unsure_find_needs_a_sure_one_near_by(g, run):
     clock, time, path = run
     lonely = CF.fuse(_views(g, clock, path, lambda t: 0., (3,), time, conf=.4), clock, time, g, say=None)

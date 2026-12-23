@@ -40,6 +40,11 @@ HEIGHT_SD = {"snout": 7., "leftear": 6., "rightear": 6., "midbrain": 6., "neck":
              "upperback": 5., "midbody": 4., "lefthip": 2.5, "righthip": 2.5, "lowerback": 2.5, "tailbase": 2.}
 HEIGHT_S = 1.5
 MAX_HEIGHT = 45.
+# The camera that the video shows. Two cameras at a seam are about equally good, so "the best one now" would
+# change many times per second. The whole session is known, so it is chosen over all of it (_main_camera).
+# The position still comes from all cameras that agree: at the seams that is 5 % steadier than one alone.
+CHANGE_COST = 30.          # cm x frames that another camera must be better, added up, before it takes over
+NO_VIEW_CM = 10.           # what a frame costs in which the main camera does not see the rat
 RAMP = 8                   # frames in which a camera takes over from another one, so the position does not jump
 # Expected error (cm) of a keypoint at a given certainty, from 349 labelled frames that the networks
 # had not seen. A model folder can bring its own (keypoints.json: "error_at_certainty").
@@ -87,7 +92,8 @@ class Fused:
     neck_height: np.ndarray = None                # cm above the floor, NaN = only one camera sees the rat
     z: np.ndarray = None                          # (n, 13) height of every point (cm): measured, remembered or the usual one
     head_err: np.ndarray = None                   # expected error of the head direction (degrees; two of three frames are better)
-    best_view: np.ndarray = None                  # row of the best camera view in the table of camera_tracker, -1 = none
+    best_view: np.ndarray = None                  # row of the shown camera's view in the table of camera_tracker, -1 = none
+    main_cam: np.ndarray = None                   # the camera that the video shows (1 to 12), 0 = none
     researchers: list = field(default_factory=list)      # per frame: [(x1, y1, x2, y2)] in the tracking picture
     info: dict = field(default_factory=dict)
 
@@ -185,7 +191,7 @@ def fuse(v, clock, time, geometry=None, say=print):
     out = Fused(points, np.asarray(time, float), np.full((n, k, 2), np.nan), np.zeros((n, k)), np.full((n, 2), np.nan),
                 np.zeros(n, np.int8), np.full((n, 2), np.nan), np.full(n, np.nan), np.zeros(n, np.int8), np.zeros(n),
                 np.zeros(n, np.int8), np.zeros(n, np.int16), np.full(n, np.nan), np.zeros(n, bool), np.zeros(n, bool),
-                np.full(n, np.nan), None, np.full(n, np.nan), np.full(n, -1))
+                np.full(n, np.nan), None, np.full(n, np.nan), np.full(n, -1), np.zeros(n, np.int8))
     order = np.lexsort((-score, F))
     order = order[usable[order]]
     starts = np.flatnonzero(np.r_[True, np.diff(F[order]) != 0]) if len(order) else np.zeros(0, int)
@@ -279,6 +285,7 @@ def fuse(v, clock, time, geometry=None, say=print):
                 out.apart[f] = np.linalg.norm(sure[:, None] - sure[None], axis=2).max()
             if up_sd[i, k_] < 2.5:
                 out.neck_height[f] = h0[k_] + up[i, k_]
+    _show(out, frames, *_main_camera(frames, chosen, used, Q, err, M, [ix[q] for q in ("snout", "leftear", "rightear", "midbrain", "neck")]))
     _between_hands(out)
     _clean(out, ix, table)
     _head(out, ix, table)
@@ -419,6 +426,59 @@ def _ramps(used, F, Q, err):
             a, b = np.maximum(k - 3, 0), np.minimum(k + 4, n)
             err[run] = np.exp((total[b] - total[a]) / (b - a)[:, None])
     return ramp
+
+
+def _main_camera(frames, chosen, used, Q, err, M, head):
+    """One camera for every frame (1 to 12) and the row of its view (-1: it does not see the rat just now).
+    The cheapest way through the whole session: a frame costs the expected error of the head points in
+    that camera, a change costs CHANGE_COST and more where the two cameras put the rat at different places.
+    So there is one change per seam, at the moment when both agree, and a short drop-out changes nothing."""
+    n, m = len(frames), int(Q.max()) if len(Q) else 0
+    if not n:
+        return np.zeros(0, int), np.zeros(0, int)
+    cost, row, spot = np.full((n, m), NO_VIEW_CM), np.full((n, m), -1), np.full((n, m, 2), np.nan)
+    e = np.minimum(err[:, head], 6.).mean(1)
+    for i, f in enumerate(frames):
+        for j in chosen[f]:
+            c = e[j] + (0. if j in used[f] else 4.)
+            q = Q[j] - 1
+            if row[i, q] < 0 or c < cost[i, q]:
+                cost[i, q], row[i, q], spot[i, q] = c, j, M[j, head[-1]]
+    apart = 1. - np.eye(m)
+    alone = apart * (CHANGE_COST + 15.)
+    total, back = cost[0].copy(), np.zeros((n, m), np.int8)
+    for i in range(1, n):
+        if frames[i] - frames[i - 1] > 15:                  # the rat was away: any camera may begin
+            step = 0. * apart
+        elif (row[i] >= 0).sum() > 1:
+            d = np.linalg.norm(spot[i][:, None] - spot[i][None], axis=2)
+            step = apart * (CHANGE_COST + 3. * np.minimum(np.where(np.isfinite(d), d, 5.), 5.))
+        else:
+            step = alone
+        way = total[:, None] + step
+        back[i] = way.argmin(0)
+        total = way.min(0) + cost[i]
+        total -= total.min()
+    q = np.zeros(n, int)
+    q[-1] = total.argmin()
+    for i in range(n - 1, 0, -1):
+        q[i - 1] = back[i, q[i]]
+    return q + 1, row[np.arange(n), q]
+
+
+def _show(out, frames, main, row):
+    """The view that the video shows. While the main camera misses the rat for a moment: its picture
+    next to this moment."""
+    if not len(frames):
+        return
+    out.main_cam[frames] = main
+    seen = np.flatnonzero(row >= 0)
+    for i in np.flatnonzero(row < 0):
+        a = np.searchsorted(seen, i)
+        near = [s for s in seen[max(a - 1, 0):a + 1] if main[s] == main[i] and abs(frames[s] - frames[i]) <= 15]
+        if near:
+            row[i] = row[min(near, key=lambda s: abs(frames[s] - frames[i]))]
+    out.best_view[frames] = np.where(row >= 0, row, out.best_view[frames])
 
 
 def _runs(mask):
