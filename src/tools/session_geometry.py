@@ -37,3 +37,16 @@ def node_table(op_folder=None):
     if g is None:
         return pd.read_csv(NODE_LIST, header=None, names=["id", "x", "y"])
     return pd.DataFrame([(int(n), x, y) for n, (x, y) in g["nodes_px"].items()], columns=["id", "x", "y"])
+
+
+def track_mode(ip):
+    """How step 4 tracks the session in folder `ip`: TRACK_MODE when it is set. Else "cameras" (the 12 eye
+    videos, outline detector + keypoints) when the videos are there and both models are set in
+    hm_tracker_paths.txt, and "stitched" when not."""
+    import os
+    m = os.environ.get("TRACK_MODE", "").strip().lower()
+    if m:
+        return m
+    here = lambda name: os.path.exists(os.environ.get(name, "").strip() or "?")
+    videos = len(list(Path(ip).glob("eye??_*.mp4"))) >= 12
+    return "cameras" if videos and here("RAT_OUTLINE_PATH") and here("KEYPOINT_MODEL_PATH") else "stitched"

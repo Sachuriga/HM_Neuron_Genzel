@@ -69,3 +69,18 @@ def test_neighbours_are_the_same_in_both_pictures(ops):
     assert set(a.nodes) == set(b.nodes)
     e = lambda G: {tuple(sorted(x)) for x in G.edges}
     assert e(a) == e(b) and len(e(a)) == 125
+
+
+def test_the_cameras_are_the_default_only_with_videos_and_models(tmp_path, monkeypatch):
+    from tools import session_geometry as G
+    for n in ("TRACK_MODE", "RAT_OUTLINE_PATH", "KEYPOINT_MODEL_PATH"):
+        monkeypatch.delenv(n, raising=False)
+    [(tmp_path / f"eye{q:02d}_x.mp4").write_bytes(b"") for q in range(1, 13)]
+    assert G.track_mode(tmp_path) == "stitched"                 # no models set: as before
+    monkeypatch.setenv("RAT_OUTLINE_PATH", str(tmp_path / "eye01_x.mp4"))
+    monkeypatch.setenv("KEYPOINT_MODEL_PATH", str(tmp_path))
+    assert G.track_mode(tmp_path) == "cameras"
+    (tmp_path / "eye12_x.mp4").unlink()
+    assert G.track_mode(tmp_path) == "stitched"                 # a camera is missing
+    monkeypatch.setenv("TRACK_MODE", "Cameras")
+    assert G.track_mode(tmp_path) == "cameras"

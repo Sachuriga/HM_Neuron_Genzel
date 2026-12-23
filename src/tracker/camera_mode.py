@@ -7,7 +7,7 @@ the researchers, what does the head do. The trial rules in TrackerYolov11.py are
 modes; only this source differs.
 
 Settings (hm_tracker_paths.txt):
-  TRACK_MODE            cameras (default when the 12 eye videos are there) | stitched
+  TRACK_MODE            cameras (default when the 12 eye videos and both models are there) | stitched
   RAT_OUTLINE_PATH      outline detector for single cameras (.pt)
   KEYPOINT_MODEL_PATH   folder with keypoints.json (src/dlc/export_keypoint_model.py)
   KEYPOINT_MODELS       how many of its networks vote (default: "votes" in its keypoints.json, else 1)
@@ -32,10 +32,9 @@ STANDS_UP_CM = 11.          # shown in the video above this height of the neck (
 
 
 def mode(ip=None):
-    """TRACK_MODE, else: the 12 cameras when the session has their videos, the stitched picture when not."""
-    m = os.environ.get("TRACK_MODE", "").strip().lower()
-    if not m:
-        m = "stitched" if ip and len(list(Path(ip).glob("eye??_*.mp4"))) < 12 else "cameras"
+    """TRACK_MODE, else the 12 cameras when their videos and both models are there (session_geometry.track_mode)."""
+    from tools import session_geometry
+    m = session_geometry.track_mode(ip or ".")
     if m not in ("stitched", "cameras"):
         raise SystemExit(f"TRACK_MODE={m}: use 'stitched' or 'cameras'")
     return m

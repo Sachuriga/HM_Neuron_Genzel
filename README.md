@@ -435,7 +435,7 @@ Everything in `hm_tracker_paths.txt` is exported as env; these can also be set d
 | `NVENC_SLOT_TIMEOUT` | 1800 | gpuslot: wait for a GPU slot before CPU fallback |
 | `NVENC_SLOT_DIR` | `<tmp>/hm_tracker_gpu_slots` | gpuslot: slot/cache dir |
 | `ONNX_WEIGHTS_PATH` | — | step 4: YOLO weights |
-| `TRACK_MODE` | stitched | step 4: `cameras` = on the 12 eye videos |
+| `TRACK_MODE` | cameras, when the 12 eye videos and both models are there, else stitched | step 4: `cameras` = on the 12 eye videos |
 | `RAT_OUTLINE_PATH` | — | step 4, cameras: outline detector (.pt) |
 | `KEYPOINT_MODEL_PATH` | — | step 4, cameras: folder with `keypoints.json` |
 | `KEYPOINT_MODELS` | 1 | step 4, cameras: how many of its networks vote |
@@ -555,7 +555,7 @@ On Rat6 20260720 and 20260721 all 50 put-downs are found and nothing else; with 
 
 #### Tracking on the 12 separate cameras (`TRACK_MODE=cameras`)
 
-Instead of the stitched picture, step 4 can look at the 12 eye videos themselves (`--mode cameras`, or `TRACK_MODE=cameras`; default `stitched`). It needs step 2, but neither `stitched.mp4` nor step d.
+Instead of the stitched picture, step 4 can look at the 12 eye videos themselves (`--mode cameras`, or `TRACK_MODE=cameras`; the default as soon as `RAT_OUTLINE_PATH` and `KEYPOINT_MODEL_PATH` are set and the session has the 12 videos). It needs step 2, but neither `stitched.mp4` nor step d.
 
 | Part | What it does |
 |---|---|
