@@ -72,6 +72,66 @@ def test_a_changed_session_clock_is_noticed():
     assert not CM.same_times(v, clock, late)
 
 
+def test_what_is_looked_at_again(tmp_path, monkeypatch):
+    """The whole of prepare(), without videos and networks: which part is done again after which change."""
+    import types
+    ip, op = tmp_path / "ip", tmp_path / "op"
+    ip.mkdir()
+    op.mkdir()
+    n = 200
+    t = np.arange(n) / 30.006 + 3
+    clock = K.SessionClock({q: t + .001 * q for q in range(1, 13)}, 3.96e-5, dict(spread_ms=dict(start=1, end=2), camera_error_ms={"1": .1}))
+    did = []
+    for q in range(1, 13):
+        (ip / f"eye{q:02d}_a.mp4").write_bytes(b"")
+    (op / "stitched_framewise_seconds.csv").write_text("Frame,Seconds\n" + "".join(f"{i},{x}\n" for i, x in enumerate(t)))
+    det, kp = tmp_path / "rat.pt", tmp_path / "kp"
+    det.write_bytes(b"1")
+    kp.mkdir()
+    (kp / "keypoints.json").write_text("{}")
+    counts = {str(q): n for q in range(1, 13)}
+
+    def track_views(videos, index, views, *a, video_file, cuts_file, **k):
+        did.append("videos")
+        video_file.write_bytes(b"p")
+        cuts_file.write_bytes(b"c")
+        f = np.arange(20, 150)
+        info = dict(points=[], x=1)
+        K.save_npz(views, view_frame=f, view_camera=np.full(len(f), 3), view_eye_frame=index[3][f], info=json.dumps(info))
+        return info
+
+    fake = types.SimpleNamespace(track_views=track_views, new_keypoints=lambda *a: did.append("keypoints"),
+                                 new_picture=lambda v, i, g, file, *a, **k: (did.append("picture"), file.write_bytes(b"q")),
+                                 KeypointModel=lambda *a, **k: None, OutlineDetector=lambda *a: None)
+    monkeypatch.setitem(sys.modules, "camera_tracker", fake)
+    monkeypatch.setattr(CM, "check_videos", lambda v, say=None: dict(counts))
+    monkeypatch.setattr(CM, "check_cameras", lambda *a: {})
+    monkeypatch.setattr(K, "fit_session", lambda *a, **k: (did.append("clock"), clock)[1])
+    monkeypatch.setattr(CF, "fuse", lambda *a, **k: None)
+    monkeypatch.setattr(CM, "CameraSource", lambda *a: "source")
+
+    def go(**k):
+        did.clear()
+        assert CM.prepare(ip, op, "s", det, kp, say=lambda *a, **k: None, **k) == "source"
+        return list(did)
+
+    assert go() == ["clock", "videos"]
+    assert go() == []                                                   # nothing changed: only the trials
+    (kp / "keypoints.json").write_text('{"new": 1}')
+    assert go() == ["keypoints"] and go() == []
+    monkeypatch.setattr(MazeGeometry, "fingerprint", lambda self: "another calibration")
+    assert go() == ["picture"] and go() == []
+    det.write_bytes(b"2")
+    assert go() == ["videos"] and go() == []
+    counts["4"] += 7                                                    # other videos
+    assert go() == ["videos"] and go() == []
+    (op / "stitched_framewise_seconds.csv").write_text("Frame,Seconds\n" + "".join(f"{i},{x + .1}\n" for i, x in enumerate(t)))
+    assert go() == ["videos"] and go() == []                            # step 2 was repeated and gives other times
+    assert go(again=True) == ["clock", "videos"]
+    (op / "s_camera_views.npz").write_bytes(b"broken off")
+    assert go() == ["videos"]
+
+
 def test_half_a_file_counts_as_none(tmp_path):
     p = tmp_path / "x_camera_views.npz"
     K.save_npz(p, info="{}", view_frame=np.arange(3), view_camera=np.arange(3), view_eye_frame=np.arange(3))

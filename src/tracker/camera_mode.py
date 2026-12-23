@@ -97,7 +97,7 @@ def prepare(ip_folder, op_folder, stem, detector=None, keypoints=None, again=Fal
         if t[-1] < time[-1] - 2:
             say(f"[cameras] *** camera {c} stopped recording at {t[-1] / 60:.1f} min; the rat cannot be seen by it after that")
 
-    want = dict(detector=fingerprint(det), keypoints=fingerprint(kp), votes=votes, videos=counts,
+    want = dict(detector=fingerprint(det), keypoints=fingerprint(kp), votes=votes, videos=counts, picture=g.fingerprint(),
                 start=start, stop=n if stop is None else min(stop, n))
     old = _saved(views) if views.exists() and picture.exists() and cuts.exists() and not again else None
     have = old and json.loads(str(old["info"])).get("made_with")
@@ -106,9 +106,16 @@ def prepare(ip_folder, op_folder, stem, detector=None, keypoints=None, again=Fal
         have = None
     if have != want:
         import camera_tracker as ct
-        if have and {**have, "keypoints": 0, "votes": 0} == {**want, "keypoints": 0, "votes": 0}:
-            say("[cameras] another keypoint model than last time: using it on the kept cut-outs")
-            ct.new_keypoints(views, cuts, ct.KeypointModel(kp, max_models=votes), say)
+        cheap = dict(keypoints=0, votes=0, picture=0)               # what can be made again without looking at the videos
+        if have and {**have, **cheap} == {**want, **cheap}:
+            if (have["keypoints"], have["votes"]) != (want["keypoints"], want["votes"]):
+                say("[cameras] another keypoint model than last time: using it on the kept cut-outs")
+                ct.new_keypoints(views, cuts, ct.KeypointModel(kp, max_models=votes), say)
+            if have.get("picture") != want["picture"]:
+                say("[cameras] another calibration than last time: drawing the maze picture again")
+                tmp = op / f"{stem}_running_maze.mp4"
+                ct.new_picture(videos, index, g, tmp, start, stop, say=say)
+                os.replace(tmp, picture)
             info = json.loads(str(np.load(views)["info"]))
         else:
             moved = check_cameras(videos, g, say)

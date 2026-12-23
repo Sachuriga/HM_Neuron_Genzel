@@ -346,6 +346,27 @@ def track_views(videos, frame_index, out_file, detector, keypoints, geometry=Non
     return info
 
 
+def new_picture(videos, frame_index, geometry, video_file, start=0, stop=None, fps=30.0, say=print, threads=6):
+    """Only the corrected maze picture again, e.g. with a better calibration. What the detector and
+    the keypoint model saw does not depend on it. Minutes, no graphics card."""
+    reader = EyeReader(videos, frame_index, DETECT_EVERY)
+    stop = reader.n if stop is None else min(stop, reader.n)
+    maps, writer, pool = geometry.mosaic_maps(), PictureWriter(video_file, fps), ThreadPoolExecutor(threads)
+    t0 = said = time.time()
+    try:
+        for a, b, full, _ in reader.blocks(start, stop):
+            for pic in pool.map(lambda i: geometry.mosaic({q: full[q][i - a] for q in full}, maps), range(a, b)):
+                writer.write(pic)
+            if time.time() - said > 20:
+                said = time.time()
+                v = (b - start) / (said - t0)
+                say(f"[cameras] maze picture {b - start}/{stop - start}, {v:.0f} per second, {(stop - b) / v / 60:.0f} min left", flush=True)
+    finally:
+        reader.close()
+        pool.shutdown()
+        writer.close()
+
+
 def new_keypoints(views_file, cuts_file, keypoints, say=print, batch=512):
     """Another keypoint model on the kept cut-outs: replaces the points in `views_file`. Minutes
     instead of the whole pass."""

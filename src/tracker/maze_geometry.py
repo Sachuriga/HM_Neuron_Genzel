@@ -14,6 +14,7 @@ the point; the mean heights of the rat's body points are in the calibration file
 """
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -41,6 +42,12 @@ class MazeGeometry:
         self.px_per_cm = c["picture_px_per_cm"]
         xy = np.array([v for n, v in self.nodes.items() if n[0] != "5"])
         self.origin = np.array(PICTURE, float) / 2 - (xy.min(0) + xy.max(0)) / 2 * self.px_per_cm
+
+    def fingerprint(self):
+        """Changes when the corrected maze picture would look different."""
+        c = self.data
+        what = [c[k] for k in ("focal_px", "lens_k1", "lens_k2", "principal_point", "cameras", "nodes_cm", "picture_px_per_cm")]
+        return hashlib.md5(json.dumps([what, self.heights["picture"]], sort_keys=True).encode()).hexdigest()[:12]
 
     # ------------------------------------------------------------ camera <-> maze (cm)
     def _undistort(self, d):
