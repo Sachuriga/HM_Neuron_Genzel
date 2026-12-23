@@ -341,8 +341,8 @@ def _maze_graph():
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tracker"))
         import plot_trials as PT
-        nd = pd.read_csv(Path(__file__).resolve().parent.parent / "tools" / "node_list_new.csv",
-                         header=None, names=["id", "x", "y"])
+        from tools import session_geometry
+        nd = session_geometry.node_table(V._OP_FOLDER)
         _MAZE_G = PT.build_hexmaze_graph(nd.copy())
     except Exception as e:
         print(f"  maze graph unavailable ({e}); performance will be NaN.")

@@ -575,6 +575,12 @@ def main():
                              "(lightness stretch + CLAHE), in both videos")
 
     args = parser.parse_args()
+    if list(Path(args.output_folder).glob("*_tracking_geometry.json")):
+        # TRACK_MODE = cameras: step 4 already looked at every camera with the keypoint model,
+        # and its positions are not pixels of the stitched picture this step would cut from.
+        print("This session was tracked on the 12 separate cameras: the keypoints are already in "
+              "*_Coordinates_Full_with_frames.csv and *_Tracking_cm.csv. Step d has nothing to do.")
+        return
 
     try:
         process_tracking_data(args.input_folder, args.output_folder, args.csv, args.fps,

@@ -238,9 +238,9 @@ class CameraSource:
                 cv2.arrowedLine(w, (int(n[0]), int(n[1])), (int(e[0]), int(e[1])), (0, 0, 255), 2, cv2.LINE_AA, 0, .25)
                 cv2.circle(w, (int(n[0]), int(n[1])), 4, (0, 255, 0), -1, cv2.LINE_AA)
         cv2.rectangle(w, (0, 0), (side - 1, side - 1), (200, 200, 200), 1)
-        head = f"head {f.head_deg[i]:.0f} deg" if np.isfinite(f.head_deg[i]) else "head: uncertain"
-        cv2.putText(w, f"camera {q}   {head}", (6, 15), FONT, .95, (0, 0, 0), 3, cv2.LINE_AA)
-        cv2.putText(w, f"camera {q}   {head}", (6, 15), FONT, .95, (255, 255, 255), 1, cv2.LINE_AA)
+        head = f"head {f.head_deg[i]:.0f} deg" if np.isfinite(f.head_deg[i]) else "head ?"
+        cv2.putText(w, f"cam {q}  {head}", (6, 15), FONT, .95, (0, 0, 0), 3, cv2.LINE_AA)
+        cv2.putText(w, f"cam {q}  {head}", (6, 15), FONT, .95, (255, 255, 255), 1, cv2.LINE_AA)
         x, y = corner
         frame[y:y + side, x:x + side] = w
 
@@ -256,6 +256,19 @@ class CameraSource:
              "Head_Direction_deg": nan(f.head_deg).round(1), "Rat_Certainty": nan(f.conf).round(3),
              "Neck_From": np.where(ok, f.neck_from[j], 0), "Cameras_Used": np.where(ok, f.n_cams[j], 0),
              "Cameras_Apart_cm": nan(f.apart).round(2), "Rat_In_Hand": np.where(ok, f.held[j], False).astype(int)}
+        return pd.DataFrame(d)
+
+    def points_around_midbrain(self, frames):
+        """All body points in cm on the axes of the maze map, midbrain = (0, 0): the columns
+        <point>_x / <point>_y that create_nwb.py stores as DLC_Position."""
+        f = self.f
+        i = np.asarray(frames, int)
+        ok = (i >= 0) & (i < len(f.time))
+        rel = f.xy - f.xy[:, [f.points.index("midbrain")]]
+        d = {}
+        for k, n in enumerate(f.points):
+            for c, a in enumerate("xy"):
+                d[f"{n}_{a}"] = np.where(ok, rel[np.where(ok, i, 0), k, c], np.nan).round(2)
         return pd.DataFrame(d)
 
     def table_cm(self, trial=None):

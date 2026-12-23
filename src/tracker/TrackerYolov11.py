@@ -631,6 +631,10 @@ class Tracker:
         # the with_frames copy step d made from the previous tracking is now out of
         # date, and the later steps read it first
         drop_stale_with_frames(self.out_path)
+        if self.cameras is not None:
+            # the keypoints are there already: the file step d would make, for the NWB
+            full = pd.concat([df_tracking, self.cameras.points_around_midbrain(df_tracking['Frame_Index'])], axis=1)
+            full.to_csv(save_path[:-4] + "_with_frames.csv", index=False)
 
     def _camera_columns(self, df):
         """TRACK_MODE = cameras: Rat_X / Rat_Y = the neck with its decimals where it was really

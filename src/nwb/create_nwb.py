@@ -4,7 +4,9 @@ What goes into the NWB file
     - the subject (rat number, age, species, sex)
     - the LFP, when an exported lfp_data.npy is found
     - a "Behavior" processing module with
-        * "Position"      rat/head position in the maze (pixels)
+        * "Position"      rat/head position in the maze (pixels); with TRACK_MODE = cameras
+                          "Rat" is the neck and "MidBack" the middle of the back
+        * "Head_Direction"  direction of the head (radians), only with TRACK_MODE = cameras
         * "DLC_Position"  DeepLabCut body parts, centered on mid_brain
         * "Metrics"       per-frame camera id and extracted frame index
         * "Trials_Data"   one row per transition from the trial-summary .txt
@@ -57,7 +59,7 @@ from dateutil import tz  # time zones
 from hdmf.common import DynamicTable, VectorData
 from pynwb import NWBFile, NWBHDF5IO, TimeSeries
 from pynwb.base import ProcessingModule
-from pynwb.behavior import BehavioralTimeSeries, Position, SpatialSeries
+from pynwb.behavior import BehavioralTimeSeries, CompassDirection, Position, SpatialSeries
 from pynwb.file import Subject  # the rat
 
 # --- our own helpers ---
@@ -73,6 +75,7 @@ for _p in (str(_SRC_DIR), str(_TOOLS_DIR)):
         sys.path.insert(0, _p)
 
 from tools import process_dataframe as pdf
+from tools import session_geometry
 from tools.pathnames import (
     find_paths,
     find_session_folders,
@@ -118,6 +121,7 @@ behavior_description = "Positional data"
 # names of the containers inside the behaviour module
 position_name = "Position"
 dlc_position_name = "DLC_Position"
+head_direction_name = "Head_Direction"
 metrics_name = "Metrics"
 
 # per-frame columns stored as "Metrics", with one description each
@@ -423,7 +427,7 @@ def time_axis_arguments(df, rate):
     return {"rate": rate}
 # ---------------------------------------------------------------------------
 
-def create_position_obj(pos_name, df, rate=30.0) -> Position:
+def create_position_obj(pos_name, df, rate=30.0, geometry=None) -> Position:
     """A Position container with one SpatialSeries per maze point in `df`.
     Each point (Rat, Head, ...) becomes an (n_frames, 2) array of x, y in pixels.
     """
@@ -434,7 +438,9 @@ def create_position_obj(pos_name, df, rate=30.0) -> Position:
         xy = np.array([x_values, y_values]).T  # rows = frames, columns = x, y
         position.add_spatial_series(SpatialSeries(
             name=point,
-            description=f"(x,y) {point} position in HexMaze",
+            description=(f"(x,y) {point} position in HexMaze" if geometry is None else
+                         f"(x,y) {'neck of the rat' if point == 'Rat' else point}, corrected maze picture, "
+                         f"{geometry['px_per_m']:g} pixels per metre"),
             data=xy,
             unit="pixels",
             reference_frame="(0,0) is bottom left corner",
@@ -442,9 +448,23 @@ def create_position_obj(pos_name, df, rate=30.0) -> Position:
         ))
     return position
 # ---------------------------------------------------------------------------
+def create_head_direction_obj(name, df, rate=30.0):
+    """CompassDirection from the 'Head_Direction_deg' column (TRACK_MODE = cameras), else None."""
+    if "Head_Direction_deg" not in df.columns:
+        return None
+    angle = np.radians(pd.to_numeric(df["Head_Direction_deg"], errors="coerce").to_numpy(float))
+    return CompassDirection(name=name, spatial_series=SpatialSeries(
+        name="head_direction",
+        description="direction of the head from ears, snout and midbrain; NaN where it is uncertain",
+        data=angle,
+        unit="radians",
+        reference_frame="0 = to the right on the maze map, pi/2 = up, counter-clockwise",
+        **time_axis_arguments(df, rate),
+    ))
+# ---------------------------------------------------------------------------
 # creates position object to hold DLC bodypart data in the form of SpatialSeries
 # reads lowercase _x/_y columns; coordinates are head-centered on mid_brain
-def create_dlc_position_obj(pos_name, df, rate=float(30)):
+def create_dlc_position_obj(pos_name, df, rate=float(30), unit="pixels"):
     labels = split_dlc_labels(df)
     # A Position must hold at least one SpatialSeries. If this session has no
     # DLC bodypart (_x/_y) columns, return None so the caller can skip adding
@@ -459,7 +479,7 @@ def create_dlc_position_obj(pos_name, df, rate=float(30)):
                 description=f"(x,y) {label} DLC position, centered on mid_brain",
                 data=np.array([df[f'{label}_x'].values, df[f'{label}_y'].values]).T,
                 timestamps=df['Time (seconds)'].values,
-                unit = "pixels",
+                unit=unit,
                 reference_frame="(0,0) is mid_brain (head-centered)",
             )
         else:
@@ -468,7 +488,7 @@ def create_dlc_position_obj(pos_name, df, rate=float(30)):
                 description=f"(x,y) {label} DLC position, centered on mid_brain",
                 data=np.array([df[f'{label}_x'].values, df[f'{label}_y'].values]).T,
                 rate=rate,
-                unit = "pixels",
+                unit=unit,
                 reference_frame="(0,0) is mid_brain (head-centered)",
             )
         position_obj.add_spatial_series(spatial_series_obj)
@@ -943,6 +963,8 @@ if __name__ == '__main__':  # run as a script, not imported
             # re-tracked session's NWB gets the new position/trials. A container
             # whose source is missing this run (no DLC columns, no .txt) is kept.
             replace = [position_name, "Metrics"]
+            if "Head_Direction_deg" in df.columns:
+                replace.append(head_direction_name)
             if split_dlc_labels(df):
                 replace.append(dlc_position_name)
             if df_txt is not None:
@@ -968,9 +990,13 @@ if __name__ == '__main__':  # run as a script, not imported
         lfp = add_timeseries(lfp_name) if lfp_data is not None else None
         # everything behavioural lives in one processing module
         behavior_module = create_behavior_module()  # reused when it exists
-        behavior_add(behavior_module, create_position_obj(position_name, df))
+        geometry = session_geometry.read(op_dir)       # None: tracked in the stitched picture
+        behavior_add(behavior_module, create_position_obj(position_name, df, geometry=geometry))
+        head_direction = create_head_direction_obj(head_direction_name, df)
+        if head_direction is not None:
+            behavior_add(behavior_module, head_direction)
         # create dlc position object (head-centered bodypart coordinates)
-        dlc_position_obj = create_dlc_position_obj(dlc_position_name, df)
+        dlc_position_obj = create_dlc_position_obj(dlc_position_name, df, unit="pixels" if geometry is None else "cm")
 
         # add dlc position object to behavior module (skip when this session
         # has no DLC bodypart data, i.e. create_dlc_position_obj returned None)

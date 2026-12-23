@@ -62,6 +62,7 @@ from pynwb import NWBHDF5IO
 
 # Shared metric functions + thresholds (same code that step u persists into the
 # NWB), so displayed and stored values are identical. See spike_metrics.py.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))      # src/, for tools.session_geometry
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from spike_metrics import (  # noqa: E402
     waveform_metrics, autocorrelogram, acg_tau_rise, classify_cell_type,
@@ -75,6 +76,17 @@ from spike_metrics import (  # noqa: E402
 SCALE_X = 2352 / 2 / 9
 SCALE_Y = 1424 / 2 / 5
 MAZE_EXTENT = (0.0, 9.0, 0.0, 5.0)
+_OP_FOLDER = None              # the session these values belong to (use_session)
+
+
+def use_session(op_folder):
+    """Scale, extent and nodes of this session. A session tracked on the 12 separate cameras
+    has its own (tools/session_geometry.py); all others keep the values above."""
+    global SCALE_X, SCALE_Y, MAZE_EXTENT, _OP_FOLDER, _MAZE_EDGES
+    from tools import session_geometry
+    SCALE_X, SCALE_Y, w, h = session_geometry.scale(op_folder)
+    MAZE_EXTENT = (0.0, w, 0.0, h)
+    _OP_FOLDER, _MAZE_EDGES = op_folder, None
 
 # Spikes on the path are displaced by a Gaussian scaled to the local firing rate,
 # so a place field reads as a cloud rather than as an unreadable pile of dots on
@@ -86,7 +98,9 @@ SPIKE_JITTER_M = 0.06
 #                 locating inputs
 # ------------------------------------------------------------
 def find_nwb_file(output_folder):
+    """The session's NWB file. Every step starts here, so the scale of the session is set here too."""
     op = Path(output_folder)
+    use_session(op)
     # skip *.tmp.nwb and macOS AppleDouble sidecars ("._*.nwb", not valid HDF5)
     _ok = lambda p: not p.name.endswith(".tmp.nwb") and not p.name.startswith("._")
     cands = [p for p in sorted(op.glob("*.nwb")) if _ok(p)]
@@ -408,12 +422,11 @@ def align_trials(raw_trials, nwb_start, t_min, t_max):
 
 def load_nodes():
     """{node_id: (x_m, y_m)} maze-node coordinates (metres, plot_trials frame),
-    from src/tools/node_list_new.csv. Used to mark the goal node on trial pages."""
-    p = Path(__file__).resolve().parent.parent / "tools" / "node_list_new.csv"
-    if not p.exists():
-        return {}
+    of the session chosen with use_session (default: src/tools/node_list_new.csv). Used to
+    mark the goal node on trial pages."""
+    from tools import session_geometry
     try:
-        df = pd.read_csv(p, header=None, names=["id", "x", "y"])
+        df = session_geometry.node_table(_OP_FOLDER)
         return {int(r.id): (r.x / SCALE_X, r.y / SCALE_Y) for r in df.itertuples()}
     except Exception:
         return {}

@@ -21,6 +21,9 @@ from scipy import stats
 
 from stale_coords import drop_stale_with_frames
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from tools import session_geometry
+
 # Camera frame rate. Frame indices are the only clock that survives for non-ephys
 # sessions (step 2 needs the .rec DIO), so timing is derived from them.
 FS = 30.0
@@ -39,6 +42,17 @@ SEAM_Y = [MAZE_H * k / STITCH_ROWS for k in range(1, STITCH_ROWS)]   # 2.5
 MAX_SPEED = 0.6          # m/s — fastest single step accepted across a seam
 JUMP_RATIO = 3.0         # ...and it must also be this many times the local speed
 MAX_SPREAD = 1.0         # s — hard cap on how far one repair may be spread
+
+def use_session(work_dir):
+    """Take over the scale of this session. A session tracked on the separate cameras has its
+    own true scale and no seams (the cameras were merged on the maze map), so nothing is
+    repaired there. Returns (px per m in x, in y)."""
+    global MAZE_W, MAZE_H, SEAM_X, SEAM_Y
+    sx, sy, MAZE_W, MAZE_H = session_geometry.scale(work_dir)
+    if session_geometry.read(work_dir) is not None:
+        SEAM_X, SEAM_Y = [], []
+    return sx, sy
+
 
 # --- Helper Functions ---
 def load_decoded_track(work_dir):
@@ -837,8 +851,7 @@ if __name__ == "__main__":
     # --- 7. Plotting Preparation ---
     DT = 1.0 / FS               # FS is the module-level frame rate
     
-    X_SCALE_DEN = (2352 / 2 / 9)
-    Y_SCALE_DEN = (1424 / 2 / 5)
+    X_SCALE_DEN, Y_SCALE_DEN = use_session(work_dir)     # 1176 px / 9 m and 712 px / 5 m in the stitched mode
 
     SMOOTH_SAMPLES_RAW = max(1, int(round((400.0 / 1000.0) * FS))) 
     SMOOTH_SAMPLES_05 = max(1, int(round(0.5 * FS)))
@@ -855,7 +868,7 @@ if __name__ == "__main__":
 
     if node_file_path.exists():
         try:
-            nodes_df = pd.read_csv(node_file_path, header=None, names=["id", "x", "y"])
+            nodes_df = session_geometry.node_table(work_dir)
             nodes_df["x_scaled"] = nodes_df["x"] / X_SCALE_DEN
             nodes_df["y_scaled"] = nodes_df["y"] / Y_SCALE_DEN
             nodes_data = nodes_df
