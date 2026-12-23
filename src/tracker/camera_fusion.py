@@ -422,7 +422,7 @@ def researchers(finds, g, n, every):
     """Per session frame the boxes of the researchers in the tracking picture. One person is
     seen in parts by several cameras; the parts of different cameras that touch where the
     cameras meet are one box, as they were for a detector that looks at the stitched picture.
-    Two boxes of the same camera are two persons."""
+    Two boxes of the same camera are two persons, unless one lies mostly inside the other."""
     out = [[] for _ in range(n)]
     r = finds[(finds[:, 2] == RESEARCHER) & (finds[:, 3] >= RESEARCHER_CONF)]
     if not len(r):
@@ -451,7 +451,10 @@ def researchers(finds, g, n, every):
             for a in range(len(B)):
                 for b in range(a + 1, len(B)):
                     A_, C = B[a], B[b]
-                    if not A_[4] & C[4] and A_[0] - 8 <= C[2] and C[0] - 8 <= A_[2] and A_[1] - 8 <= C[3] and C[1] - 8 <= A_[3]:
+                    w, h = min(A_[2], C[2]) - max(A_[0], C[0]), min(A_[3], C[3]) - max(A_[1], C[1])
+                    small = min((A_[2] - A_[0]) * (A_[3] - A_[1]), (C[2] - C[0]) * (C[3] - C[1]))
+                    inside = min(w, h) > 0 and w * h > .6 * small
+                    if inside or (not A_[4] & C[4] and w >= -8 and h >= -8):
                         B[a] = [min(A_[0], C[0]), min(A_[1], C[1]), max(A_[2], C[2]), max(A_[3], C[3]), A_[4] | C[4]]
                         del B[b]
                         joined = True

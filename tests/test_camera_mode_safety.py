@@ -206,6 +206,8 @@ def test_two_persons_in_one_camera_stay_two():
     f = [[6, 9, 2, .9, x, 500, x + 90, 640, 0, 0, 0, 0] for x in (120, 212)]
     r = CF.researchers(np.array(f, float), g, 10, 2)
     assert len(r[6]) == 2
+    twice = [[6, 9, 2, .9, 120, 500, 250, 640, 0, 0, 0, 0], [6, 9, 2, .6, 125, 560, 250, 645, 0, 0, 0, 0]]
+    assert len(CF.researchers(np.array(twice, float), g, 10, 2)[6]) == 1          # the same person found twice
 
 
 def test_cameras_are_counted_not_finds():
