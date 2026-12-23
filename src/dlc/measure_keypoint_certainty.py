@@ -39,7 +39,7 @@ def table(error, certainty, at=AT, enough=25):
 
 def main(folder, pairs):
     from keypoints import KeypointModel
-    m = KeypointModel(folder, max_models=int(os.environ.get("KEYPOINT_MODELS", "").strip() or 1))
+    m = KeypointModel(folder, max_models=int(os.environ.get("KEYPOINT_MODELS", "").strip() or 0) or None)
     E, P = [], []
     for labels, frames in pairs:
         rows = [r for r in csv.DictReader(open(labels, encoding="utf-8-sig")) if r.get("split") in ("val", "test")]

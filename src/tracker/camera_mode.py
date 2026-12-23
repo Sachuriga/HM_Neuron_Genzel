@@ -10,7 +10,7 @@ Settings (hm_tracker_paths.txt):
   TRACK_MODE            stitched (default) | cameras
   RAT_OUTLINE_PATH      outline detector for single cameras (.pt)
   KEYPOINT_MODEL_PATH   folder with keypoints.json (src/dlc/export_keypoint_model.py)
-  KEYPOINT_MODELS       how many of its networks vote (default 1; 3 = a little better, slower)
+  KEYPOINT_MODELS       how many of its networks vote (default: "votes" in its keypoints.json, else 1)
 """
 from __future__ import annotations
 
@@ -68,7 +68,8 @@ def prepare(ip_folder, op_folder, stem, detector=None, keypoints=None, again=Fal
     cuts = op / f"{stem}_rat_views.mp4"
     det = _setting("RAT_OUTLINE_PATH", detector)
     kp = _setting("KEYPOINT_MODEL_PATH", keypoints, folder=True)
-    votes = int(os.environ.get("KEYPOINT_MODELS", "").strip() or 1)
+    votes = int(os.environ.get("KEYPOINT_MODELS", "").strip() or 0) or int(
+        json.loads((Path(kp) / "keypoints.json").read_text(encoding="utf-8")).get("votes") or 1)
 
     counts = check_videos(videos, say)
     delay = g.data["exposure_delay_s_per_px"]

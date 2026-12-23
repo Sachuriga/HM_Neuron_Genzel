@@ -49,7 +49,7 @@ class KeypointModel:
         self.device = device if torch.cuda.is_available() else "cpu"
         self.half = half and self.device != "cpu"
         self.nets = []
-        for f in self.cfg["files"][:max_models]:
+        for f in self.cfg["files"][:max_models or self.cfg.get("votes") or 1]:      # the model folder says how many vote
             ep = torch.export.load(str(folder / f))
             if self.device != "cpu":
                 from torch.export.passes import move_to_device_pass

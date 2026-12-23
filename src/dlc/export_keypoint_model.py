@@ -64,6 +64,7 @@ def main():
     a.add_argument("train_folders", nargs="+")
     a.add_argument("--size", type=int, default=256, help="side of the pictures the model was trained on")
     a.add_argument("--window", type=float, default=106, help="side of the cut-out in camera pixels")
+    a.add_argument("--votes", type=int, default=1, help="how many of the models vote in step 4 (KEYPOINT_MODELS overrides it)")
     args = a.parse_args()
     os.makedirs(args.out, exist_ok=True)
     files = []
@@ -82,7 +83,7 @@ def main():
         files.append(name)
         print(f"{name}: from {best}; largest difference to the original {d:.2e}")
     with open(os.path.join(args.out, "keypoints.json"), "w") as h:
-        json.dump(dict(points=POINTS, size=args.size, window=args.window, files=files,
+        json.dump(dict(points=POINTS, size=args.size, window=args.window, files=files, votes=args.votes,
                        normalize_brightness=True, source=[os.path.abspath(f) for f in args.train_folders]), h, indent=1)
 
 
