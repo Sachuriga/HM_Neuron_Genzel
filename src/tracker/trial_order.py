@@ -45,6 +45,35 @@ class DetectionLog:
         return list(zip(range(len(self)), self.time, self.rat, self.researchers, self.looked))
 
 
+def starts(t):
+    """TRACK_MODE = cameras: the whole session is known before the first trial begins. Returns the
+    moments (ms in the video) at which the rat is put down, one per trial, so that no trial starts
+    earlier - for example when the rat, still in the maze after a trial, walks past the next start
+    node by itself. None (each trial starts as before) when the put-downs do not clearly belong to
+    the trials one by one: another number, another order, "unsure", or a session with fixed times."""
+    try:
+        if not _on("TRIAL_ORDER_CHECK", True) or t.start_point is not None or t.special_start_seconds \
+                or t.special_end_seconds or t.special_trials or t.unnormal_intervals:
+            return None
+        c, fps = t.cameras, t.vid_fps or 30
+        if getattr(c, "putdowns", None) is None:
+            frames = []
+            for i in range(len(c.f.time)):
+                rat, people, _, _ = c.look(i)
+                frames.append((i, i / fps, rat, people, True))
+            c.putdowns = putdowns.find_putdowns(frames, t.nodes_dict, fps)
+        n = int(t.num_trials)
+        if len(c.putdowns) != n:
+            return None
+        goals = [t.nodes_dict.get(str(g)) for g in t.goal_nodes[:n]]
+        m = putdowns.match_session(c.putdowns, [t.nodes_dict[str(s)] for s in t.start_nodes[:n]],
+                                   goals + [None] * (n - len(goals)))
+        return [1000. * p.time for p in c.putdowns] if m.kind in ("as planned", "wrong node") else None
+    except Exception as e:
+        print(f"[TRIAL ORDER] put-downs could not be found before the trials: {type(e).__name__}: {e}")
+        return None
+
+
 def check(tracker):
     """Compare, print and write the report. Returns the path of the corrected plan when
     the session should be tracked again with it, else None. Never raises: the tracking

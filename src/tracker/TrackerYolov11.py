@@ -180,6 +180,7 @@ class Tracker:
             self.maze_roi = None          # camera_fusion.py only accepts a rat on the path
 
         self.start_nodes_locations, self.goal_locations = self.find_location(self.start_nodes, self.goal_nodes)
+        self.putdown_ms = trial_order.starts(self) if self.cameras is not None else None
         print('\n  ________  SUMMARY SESSION  ________  ')
         print('\nPath video file:', self.save_video)
         print('\nTotal trials current session:', self.num_trials)
@@ -715,6 +716,12 @@ class Tracker:
                 return
 
     def find_start(self, center_rat):
+        # Separate cameras: all put-downs of the session are known. The rat can walk past the
+        # next start node by itself after a trial; the trial begins when it is put down for it.
+        if self.putdown_ms is not None and self.counter < len(self.putdown_ms) \
+                and self.frame_time < self.putdown_ms[self.counter] - 500:
+            return
+
         # Time-locked special trial: its start_node won't trigger before
         # the scheduled session time. The trial is "hidden" until then.
         if self.trial_num in self.special_start_seconds:

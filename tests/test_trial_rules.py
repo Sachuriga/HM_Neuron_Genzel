@@ -484,6 +484,44 @@ def same(a, b):
     pd.testing.assert_frame_equal(a["table"], b["table"])
 
 
+@pytest.mark.parametrize("check, start_is_right", [("1", True), ("0", False)])
+def test_a_trial_starts_when_the_rat_is_put_down_for_it(tmp_path, monkeypatch, check, start_is_right):
+    """Rat1, 5 March 2026: a trial ends because the researcher comes near, the rat walks on past the
+    next start node, and only then it is picked up and put down there."""
+    monkeypatch.setenv("TRIAL_ORDER_CHECK", check)
+    w = World().stay(5, "205", person="205")
+    w.put("205")
+    w.run_for(60, way("205", "110", avoid=(GOAL,)))
+    a = min((n for n in NEXT if n in STITCHED), key=lambda n: np.hypot(*np.subtract(xy(n), w.rat[-1])))
+    for k in way(a, "417")[1:]:                              # the researcher walks with the rat, past 417
+        w.walk([a, k], person=(xy(k)[0], xy(k)[1] + 120))
+        a = k
+    w.walk(way("417", "401"), person=(xy("417")[0], xy("417")[1] + 120))
+    w.carry("401", "417")
+    t2 = w.put("417")
+    w.walk(way("417", GOAL)).stay(4, GOAL)
+    t = track(w, metafile(tmp_path / "ip", ["205", "417"], [GOAL] * 2, [1, 1]), tmp_path / "op", "cameras")
+    b = trials(summary(t, tmp_path / "op"))[1]
+    assert (abs(b[0] - t2) < .5 and b[2] == "normal reached goal") == start_is_right
+
+
+@pytest.mark.parametrize("put_at, plan, holds", [
+    (("205", "417", "318"), ("205", "417", "318"), True),       # as planned
+    (("205", "417", "318"), ("205", "318", "417"), False),      # another order
+    (("205", "110", "318"), ("205", "417", "318"), True),       # one wrong node: still trial by trial
+    (("205", "205", "417"), ("205", "417", "318"), False),      # one false and one missed put-down
+    (("205", "417"), ("205", "417", "318"), False),             # one missed
+])
+def test_put_downs_hold_a_trial_back_only_when_they_fit_the_plan(monkeypatch, put_at, plan, holds):
+    from types import SimpleNamespace as N
+    monkeypatch.setenv("TRIAL_ORDER_CHECK", "1")
+    put = [N(time=60. * k + 5, pos=STITCHED[n], node=n, last_pos=STITCHED[GOAL]) for k, n in enumerate(put_at)]
+    t = N(start_point=None, special_start_seconds={}, special_end_seconds={}, special_trials=[],
+          unnormal_intervals=[], vid_fps=FPS, num_trials=len(plan), nodes_dict=STITCHED,
+          start_nodes=list(plan), goal_nodes=[GOAL] * len(plan), cameras=N(putdowns=put))
+    assert trial_order.starts(t) == ([1000. * p.time for p in put] if holds else None)
+
+
 def test_a_right_metafile_is_not_changed(tmp_path, monkeypatch):
     w = as_run(PLAN)
     t, r, report = corrected(w, tmp_path, PLAN, monkeypatch)
