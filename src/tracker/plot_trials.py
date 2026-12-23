@@ -49,8 +49,9 @@ def use_session(work_dir):
     repaired there. Returns (px per m in x, in y)."""
     global MAZE_W, MAZE_H, SEAM_X, SEAM_Y
     sx, sy, MAZE_W, MAZE_H = session_geometry.scale(work_dir)
-    if session_geometry.read(work_dir) is not None:
-        SEAM_X, SEAM_Y = [], []
+    own = session_geometry.read(work_dir) is not None
+    SEAM_X = [] if own else [MAZE_W * k / STITCH_COLS for k in range(1, STITCH_COLS)]
+    SEAM_Y = [] if own else [MAZE_H * k / STITCH_ROWS for k in range(1, STITCH_ROWS)]
     return sx, sy
 
 
