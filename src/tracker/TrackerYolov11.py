@@ -143,11 +143,15 @@ class ThreadedVideoWriter:
 
 # --- CLASS: Tracker ---
 class Tracker:
-    def __init__(self, vp, nl, out, metadata, onnx_weight, detections=None):
+    def __init__(self, vp, nl, out, metadata, onnx_weight, detections=None, cameras=None):
         '''Tracker class initialisations
 
         detections: the DetectionLog of an earlier run over the same video. The
-        network is then not run again (tracking once more in the corrected order).'''
+        network is then not run again (tracking once more in the corrected order).
+        cameras: the CameraSource of camera_mode.py (TRACK_MODE = cameras). Rat, researchers
+        and node positions come from it, vp is its corrected maze picture; the trial rules
+        below are the same.'''
+        self.cameras = cameras
         self.saved_detections = detections
         self.detections = trial_order.DetectionLog()
         self.metadata = metadata 
@@ -156,7 +160,7 @@ class Tracker:
         threads = list()
         
         # Load Network in main thread context to ensure model loads correctly onto GPU/CPU
-        if self.saved_detections is None:
+        if self.saved_detections is None and self.cameras is None:
             self.load_network(self.model_path)
 
         session = threading.Thread(target=self.load_session, args=(vp, nl, 1, out))
@@ -167,9 +171,13 @@ class Tracker:
         print('\n -Network loaded- ')
 
         print("Caching node dictionary...")
-        self.nodes_dict = mask.create_node_dict(self.node_list)
+        self.nodes_dict = (mask.create_node_dict(self.node_list) if self.cameras is None
+                           else dict(self.cameras.nodes))
 
-        self._load_maze_roi(metadata.get('input_folder', out))
+        if self.cameras is None:
+            self._load_maze_roi(metadata.get('input_folder', out))
+        else:
+            self.maze_roi = None          # camera_fusion.py only accepts a rat on the path
 
         self.start_nodes_locations, self.goal_locations = self.find_location(self.start_nodes, self.goal_nodes)
         print('\n  ________  SUMMARY SESSION  ________  ')
@@ -612,6 +620,8 @@ class Tracker:
 
         cols = [c for c in cols if c in df_tracking.columns]
         df_tracking = df_tracking[cols]
+        if self.cameras is not None:
+            df_tracking = self._camera_columns(df_tracking)
 
         filename = f"{self.date}_Rat{self.rat}_Coordinates_Full.csv"
         save_path = os.path.join(self.out_path, filename)
@@ -621,6 +631,28 @@ class Tracker:
         # the with_frames copy step d made from the previous tracking is now out of
         # date, and the later steps read it first
         drop_stale_with_frames(self.out_path)
+
+    def _camera_columns(self, df):
+        """TRACK_MODE = cameras: Rat_X / Rat_Y = the neck with its decimals where it was really
+        measured (the trial rules work with whole pixels), the new columns beside them, and
+        two more files: everything in cm, and the scale and node positions of this session."""
+        i = df['Frame_Index'].to_numpy(int)
+        extra = self.cameras.columns(i)
+        n = len(self.cameras.neck_px)
+        neck = self.cameras.neck_px[np.clip(i, 0, n - 1)]
+        x, y = pd.to_numeric(df['Rat_X'], errors='coerce').to_numpy(float), pd.to_numeric(df['Rat_Y'], errors='coerce').to_numpy(float)
+        same = (i < n) & (np.abs(neck[:, 0] - x) <= 1) & (np.abs(neck[:, 1] - y) <= 1)     # NaN compares False
+        df = df.assign(Rat_X=np.where(same, neck[:, 0].round(2), x), Rat_Y=np.where(same, neck[:, 1].round(2), y),
+                       Rat_Measured=same.astype(int))
+        df = pd.concat([df.reset_index(drop=True), extra.reset_index(drop=True)], axis=1)
+        stem = os.path.join(self.out_path, f"{self.date}_Rat{self.rat}")
+        trial = np.full(n, np.nan)
+        ok = i < n
+        trial[i[ok]] = pd.to_numeric(df['Trial_Num'], errors='coerce').to_numpy(float)[ok]
+        self.cameras.table_cm(trial).to_csv(f"{stem}_Tracking_cm.csv", index=False)
+        self.cameras.write_geometry(f"{stem}_tracking_geometry.json")
+        print(f">> Neck, mid back, head direction and all body points in cm: {stem}_Tracking_cm.csv")
+        return df
 
     def check_special_schedule(self):
         """Per-frame time-lock scheduling for the active trial:
@@ -871,7 +903,9 @@ class Tracker:
                 found.append((x1, y1, x2, y2, self.model_names[cls_id], float(box.conf[0]), cls_id))
         return found
 
-    def cnn(self, frame):
+    def _look_stitched(self, frame):
+        """Rat and researchers in the stitched picture: sets self.Rat, self.all_researchers.
+        Returns (was the detector used, its boxes, was a rat box found)."""
         has_motion = self.compute_motion(frame)
 
         self.Rat = None
@@ -937,12 +971,25 @@ class Tracker:
                     self.Rat = centroid
                     break
 
+        return has_motion, current_boxes if has_motion else [], detected_rat_body_this_frame
+
+    def _look_cameras(self):
+        """The same from the 12 separate cameras (camera_mode.py); the rat is its neck."""
+        i = int(self.cap.get(cv2.CAP_PROP_POS_FRAMES)) - 1
+        self.Rat, self.all_researchers, found, _ = self.cameras.look(i)
+        return True, [], found
+
+    def cnn(self, frame):
+        self.Researcher = None
+        has_motion, current_boxes, detected_rat_body_this_frame = (
+            self._look_stitched(frame) if self.cameras is None else self._look_cameras())
+
         # --- CACHE LAST KNOWN POSITIONS ---
         if self.Rat is not None:
             self.last_rat_pos = self.Rat
         if self.all_researchers:
             self.last_researcher_pos = self.all_researchers[0]
-        self.detections.add(self.frame_time / 1000.0, has_motion, current_boxes if has_motion else [],
+        self.detections.add(self.frame_time / 1000.0, has_motion, current_boxes,
                             self.Rat, self.all_researchers)
 
         # --- ACTIVE RAT POS (must be set before anything else uses it) ---
@@ -1331,6 +1378,10 @@ class Tracker:
         return int(duration)
 
     def calculate_velocity(self, time_points):
+        if self.cameras is not None:      # true lengths between the nodes (m), from the calibration
+            real = self.cameras.lengths
+        else:
+            real = {}
         bridges = {('124', '201'): 0.60,
                    ('121', '302'): 1.72,
                    ('223', '404'): 1.69,
@@ -1359,7 +1410,12 @@ class Tracker:
                         difference = float(t2) - float(t1)
 
                     # Calculate distance
-                    if (start_node, end_node) in bridges or (end_node, start_node) in bridges:
+                    if (start_node, end_node) in real:
+                        lenght = round(real[start_node, end_node], 3)
+                    elif real:            # not neighbours (a node was passed unseen): straight line
+                        xy = self.cameras.g.nodes
+                        lenght = round(float(np.linalg.norm(xy[start_node] - xy[end_node])) / 100, 3)
+                    elif (start_node, end_node) in bridges or (end_node, start_node) in bridges:
                         lenght = bridges.get((start_node, end_node), bridges.get((end_node, start_node)))
                     else:
                         lenght = 0.30 
@@ -1708,16 +1764,20 @@ class Tracker:
                 # down more and more as a trial went on. The picture is the same.
                 track = np.asarray(self.centroid_list, dtype=np.int32).reshape(-1, 1, 2)
                 cv2.polylines(frame, [track], isClosed=False, color=(255, 0, 60), thickness=1)
-            cv2.line(frame, (self.pos_centroid[0] - 5, self.pos_centroid[1]),
-                     (self.pos_centroid[0] + 5, self.pos_centroid[1]),
-                     color=(0, 255, 0), thickness=2)
-            cv2.line(frame, (self.pos_centroid[0], self.pos_centroid[1] - 5),
-                     (self.pos_centroid[0], self.pos_centroid[1] + 5),
-                     color=(0, 255, 0), thickness=2)
+            if self.cameras is None:
+                cv2.line(frame, (self.pos_centroid[0] - 5, self.pos_centroid[1]),
+                         (self.pos_centroid[0] + 5, self.pos_centroid[1]),
+                         color=(0, 255, 0), thickness=2)
+                cv2.line(frame, (self.pos_centroid[0], self.pos_centroid[1] - 5),
+                         (self.pos_centroid[0], self.pos_centroid[1] + 5),
+                         color=(0, 255, 0), thickness=2)
 
             start_index = max(0, len(self.saved_nodes) - 50)
             for i in range(start_index, len(self.saved_nodes)):
                 self.annotate_node(frame, point=self.node_pos[i], node=self.saved_nodes[i], t=2)
+
+        if self.cameras is not None:      # neck, mid back and head direction, also between trials
+            self.cameras.draw(frame, int(self.cap.get(cv2.CAP_PROP_POS_FRAMES)) - 1)
 
     def save_to_file(self, fname):
         savelist = []
@@ -2050,7 +2110,12 @@ if __name__ == "__main__":
         parser = argparse.ArgumentParser(description="Tracker Headless Mode")
         parser.add_argument('--input_folder', required=True, help="Folder containing 'stitched.mp4' and '*RecordingMeta.xlsx'")
         parser.add_argument('--output_folder', required=True, help="Path to output directory")
-        parser.add_argument('--onnx_weight', required=True, help="Path to .pt model file (e.g. yolov11x.pt)")
+        parser.add_argument('--onnx_weight', help="Path to .pt model file (e.g. yolov11x.pt); not needed with TRACK_MODE = cameras")
+        parser.add_argument('--mode', choices=('stitched', 'cameras'),
+                            help="stitched = detect in stitched.mp4; cameras = on the 12 eye videos, with keypoints "
+                                 "(default: TRACK_MODE from hm_tracker_paths.txt, else stitched)")
+        parser.add_argument('--again', action='store_true',
+                            help="cameras: look at the videos again even if an earlier result is there")
         
         args = parser.parse_args()
         
@@ -2060,9 +2125,14 @@ if __name__ == "__main__":
         print("Model path:")
         print(model_path)
         
+        import camera_mode
+        track_mode = args.mode or camera_mode.mode()
+        if track_mode == 'stitched' and not model_path:
+            parser.error("--onnx_weight is needed in the stitched mode")
+
         # 1. Define Video Path
         vid_p = os.path.join(in_p, 'stitched.mp4')
-        if not os.path.exists(vid_p):
+        if track_mode == 'stitched' and not os.path.exists(vid_p):
             print(f"ERROR: Video file not found at: {vid_p}")
             sys.exit(1)
 
@@ -2080,8 +2150,17 @@ if __name__ == "__main__":
         metadata['xlsx_src_path'] = xlsx_file
         metadata['input_folder'] = in_p
 
+        # The 12 separate cameras: clock, detection, keypoints and one rat out of all views
+        # come first; the tracker then works on the corrected maze picture.
+        cameras = None
+        if track_mode == 'cameras':
+            os.makedirs(out_p, exist_ok=True)
+            cameras = camera_mode.prepare(in_p, out_p, f"{metadata['date']}_Rat{metadata['rat']}", again=args.again)
+            vid_p = str(cameras.video)
+            os.environ.setdefault('TRIAL_ORDER_FIX', '1')       # a clearly wrong start node is corrected in this mode
+
         # 3. Start Tracker
-        tracker = Tracker(vp=vid_p, nl=node_list, out=out_p, metadata=metadata, onnx_weight=model_path)
+        tracker = Tracker(vp=vid_p, nl=node_list, out=out_p, metadata=metadata, onnx_weight=model_path, cameras=cameras)
         
         # Optional renaming
         tracker.change_name_csv(out_p)
@@ -2094,7 +2173,7 @@ if __name__ == "__main__":
             fixed = parse_metadata_xlsx(tracker.corrected_plan)
             fixed.update(xlsx_src_path=tracker.corrected_plan, input_folder=in_p, trial_order_corrected=True)
             tracker = Tracker(vp=vid_p, nl=node_list, out=out_p, metadata=fixed, onnx_weight=model_path,
-                              detections=tracker.detections)
+                              detections=tracker.detections if cameras is None else None, cameras=cameras)
             tracker.change_name_csv(out_p)
         
         # Exit successfully

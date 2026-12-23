@@ -1,0 +1,283 @@
+"""Step 4 on the 12 separate eye videos: everything between the videos and the trial rules.
+
+    prepare(ip_folder, op_folder, ...)  ->  CameraSource
+
+A CameraSource answers what the tracker asks per frame: where is the rat (its neck), where are
+the researchers, what does the head do. The trial rules in TrackerYolov11.py are the same for both
+modes; only this source differs.
+
+Settings (hm_tracker_paths.txt):
+  TRACK_MODE            stitched (default) | cameras
+  RAT_OUTLINE_PATH      outline detector for single cameras (.pt)
+  KEYPOINT_MODEL_PATH   folder with keypoints.json (src/dlc/export_keypoint_model.py)
+  KEYPOINT_MODELS       how many of its networks vote (default 1; 3 = a little better, slower)
+"""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+import cv2
+import numpy as np
+import pandas as pd
+
+import camera_clock
+import camera_fusion
+from maze_geometry import MazeGeometry
+
+FONT = cv2.FONT_HERSHEY_PLAIN
+
+
+def mode():
+    m = os.environ.get("TRACK_MODE", "").strip().lower() or "stitched"
+    if m not in ("stitched", "cameras"):
+        raise SystemExit(f"TRACK_MODE={m}: use 'stitched' or 'cameras'")
+    return m
+
+
+def _setting(name, given=None, folder=False):
+    p = Path(given or os.environ.get(name, "").strip() or "?")
+    if not (p.is_dir() if folder else p.is_file()):
+        raise SystemExit(f"TRACK_MODE = cameras needs {name} in hm_tracker_paths.txt (not found: '{p}')")
+    return p
+
+
+def session_seconds(op):
+    """The clock of the session frames, written by step 2."""
+    op = Path(op)
+    hits = [op / "stitched_framewise_seconds.csv"] + sorted(op.glob("*_framewise_seconds.csv"))
+    for f in hits:
+        if f.exists():
+            return pd.read_csv(f).iloc[:, 1].to_numpy(float), f
+    raise SystemExit(f"no framewise_seconds.csv in {op}: run step 2 (LED sync) first")
+
+
+def prepare(ip_folder, op_folder, stem, detector=None, keypoints=None, again=False, start=0, stop=None, say=print):
+    """Clock, one pass over the 12 videos, one rat out of all views. What is already there from an
+    earlier run (same videos, same models) is used again unless `again`."""
+    ip, op = Path(ip_folder), Path(op_folder)
+    g = MazeGeometry()
+    time, clock_file = session_seconds(op)
+    videos = {int(p.name[3:5]): p for p in sorted(ip.glob("eye??_*.mp4"))}
+    if len(videos) != 12:
+        raise SystemExit(f"{ip}: {len(videos)} eye videos, 12 are needed")
+    views, picture, saved = op / f"{stem}_camera_views.npz", op / f"{stem}_maze.mp4", op / f"{stem}_camera_clock.npz"
+    cuts = op / f"{stem}_rat_views.mp4"
+    det = _setting("RAT_OUTLINE_PATH", detector)
+    kp = _setting("KEYPOINT_MODEL_PATH", keypoints, folder=True)
+    votes = int(os.environ.get("KEYPOINT_MODELS", "").strip() or 1)
+
+    if saved.exists() and not again:
+        clock = camera_clock.SessionClock.load(saved)
+    else:
+        say("[cameras] putting the 12 cameras on the ephys clock ...", flush=True)
+        try:
+            clock = camera_clock.fit_session(ip, g.data["exposure_delay_s_per_px"], {}, say=say)
+        except camera_clock.SyncError as e:
+            raise SystemExit(f"\n*** The cameras cannot be put on the ephys clock: {e}\n*** Nothing was tracked.")
+        clock.save(saved)
+    q = clock.qc
+    say(f"[cameras] clock: cameras {q['spread_ms']['start']:.0f} to {q['spread_ms']['end']:.0f} ms apart (corrected); "
+        f"LED against ephys, worst camera {max(map(abs, q['camera_error_ms'].values())):.1f} ms")
+    n = min(len(time), min(map(len, clock.cams.values())) + 5)
+    time = time[:n]
+    index = {c: clock.frame_at(c, time) for c in clock.cams}
+    lost = {c: float(np.mean(v < 0)) for c, v in index.items() if np.mean(v < 0) > .01}
+    if lost:
+        raise SystemExit(f"*** {clock_file.name} does not fit the camera clocks (frames without a partner: {lost}). Run step 2 again.")
+
+    want = dict(detector=str(det), keypoints=str(kp), votes=votes, start=start, stop=n if stop is None else min(stop, n))
+    complete = views.exists() and picture.exists() and cuts.exists()
+    have = json.loads(str(np.load(views)["info"])).get("made_with") if complete and not again else None
+    if have != want:
+        import camera_tracker as ct
+        if have and {**have, "keypoints": 0, "votes": 0} == {**want, "keypoints": 0, "votes": 0}:
+            say("[cameras] another keypoint model than last time: using it on the kept cut-outs")
+            ct.new_keypoints(views, cuts, ct.KeypointModel(kp, max_models=votes), say)
+            info = json.loads(str(np.load(views)["info"]))
+        else:
+            moved = check_cameras(videos, g, say)
+            tmp = [op / f"{stem}_running_{k}.mp4" for k in ("maze", "views")]
+            info = ct.track_views(videos, index, views, ct.OutlineDetector(det), ct.KeypointModel(kp, max_models=votes), g,
+                                  video_file=tmp[0], cuts_file=tmp[1], start=start, stop=stop, say=say)
+            info["moved_px"] = moved
+            os.replace(tmp[0], picture)
+            os.replace(tmp[1], cuts)
+        z = dict(np.load(views))
+        z["info"] = json.dumps({**info, "made_with": want})      # last: marks the result as complete
+        np.savez_compressed(views, **z)
+    v = dict(np.load(views))
+    return CameraSource(camera_fusion.fuse(v, clock, time, g, say=say), g, clock, picture, start, cuts, v)
+
+
+def check_cameras(videos, g, say=print, limit=6.):
+    """Has a camera been moved since the calibration? Compares picture details with the reference
+    pictures (src/tools/maze_reference_2026/). Returns {camera: shift in px}; stops above `limit`."""
+    ref = Path(__file__).resolve().parent.parent / "tools" / "maze_reference_2026"
+    out = {}
+    orb = cv2.ORB_create(2500)
+    clahe = cv2.createCLAHE(3, (8, 8))
+    for q, p in videos.items():
+        r = cv2.imread(str(ref / f"eye{q:02d}.png"), 0)
+        cap = cv2.VideoCapture(str(p))
+        n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        pics = []
+        for i in np.linspace(n * .1, n * .9, 7).astype(int) // 250 * 250:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, int(i))
+            ok, f = cap.read()
+            if ok:
+                pics.append(cv2.cvtColor(cv2.rotate(f, cv2.ROTATE_180) if q >= 7 else f, cv2.COLOR_BGR2GRAY))
+        if r is None or not pics:
+            continue
+        now = np.median(np.stack(pics), 0).astype(np.uint8)
+        mask = np.zeros_like(r)
+        mask[84:716] = 255
+        k1, d1 = orb.detectAndCompute(clahe.apply(r), mask)
+        k2, d2 = orb.detectAndCompute(clahe.apply(now), mask)
+        if d1 is None or d2 is None:
+            continue
+        m = cv2.BFMatcher(cv2.NORM_HAMMING, True).match(d1, d2)
+        a = np.float32([k1[x.queryIdx].pt for x in m])
+        b = np.float32([k2[x.trainIdx].pt for x in m])
+        near = np.hypot(*(a - b).T) < 60
+        if near.sum() < 12:
+            continue
+        H, ok = cv2.estimateAffinePartial2D(a[near], b[near], ransacReprojThreshold=2.5, maxIters=4000)
+        if H is None or ok.sum() < 20:
+            say(f"[cameras] camera {q}: too few details to check its position")
+            continue
+        c = np.array([[100, 200], [500, 200], [100, 600], [500, 600]], float)
+        out[str(q)] = round(float(np.hypot(*((c @ H[:, :2].T + H[:, 2]) - c).T).max()), 2)
+    bad = {q: v for q, v in out.items() if v > limit}
+    say(f"[cameras] position of the cameras against the calibration, largest shift {max(out.values(), default=0):.1f} px")
+    if bad:
+        raise SystemExit("*** These cameras hang differently than in the calibration (shift in px): "
+                         + ", ".join(f"camera {q}: {v:.0f}" for q, v in bad.items())
+                         + "\n*** Positions in the maze would be wrong. Calibrate again before tracking.")
+    return out
+
+
+class CameraSource:
+    """What the tracker asks, per session frame. Positions in pixels of the tracking picture."""
+
+    def __init__(self, fused, geometry, clock, video, start=0, cuts=None, views=None):
+        self.f, self.g, self.clock, self.video, self.start = fused, geometry, clock, Path(video), start
+        self.cuts = cv2.VideoCapture(str(cuts)) if cuts is not None and Path(cuts).exists() else None
+        self.cut_at = 0
+        self.corner = views["view_corner"] if self.cuts is not None else None
+        self.view_camera = views["view_camera"] if self.cuts is not None else None
+        self.neck_px = geometry.to_picture(fused.neck)
+        self.back_px = geometry.to_picture(fused.midback)
+        self.nodes = geometry.node_pixels()
+        self.lengths = geometry.lengths_m()
+
+    def look(self, i):
+        """(neck or None, [centres of researchers], found: is there a rat at all, [researcher boxes])"""
+        f = self.f
+        if not 0 <= i < len(f.time):
+            return None, [], False, []
+        boxes = f.researchers[i]
+        centres = [(int((a + c) / 2), int((b + d) / 2)) for a, b, c, d in boxes]
+        rat = None
+        if not f.held[i] and np.isfinite(self.neck_px[i]).all():
+            rat = (int(round(self.neck_px[i, 0])), int(round(self.neck_px[i, 1])))
+        return rat, centres, bool(f.found[i]), boxes
+
+    # ------------------------------------------------------------- picture
+    def draw(self, frame, i):
+        """Neck, mid back and head direction on the rat; thin frames around researchers."""
+        f = self.f
+        if not 0 <= i < len(f.time):
+            return
+        for a, b, c, d in f.researchers[i]:
+            cv2.rectangle(frame, (int(a), int(b)), (int(c), int(d)), (150, 150, 150), 1)
+            cv2.putText(frame, "researcher", (int(a) + 3, int(b) + 12), FONT, .8, (200, 200, 200), 1, cv2.LINE_AA)
+        p = self.neck_px[i]
+        if not np.isfinite(p).all():
+            return
+        s = 16
+        at = lambda q: (int(round(q[0] * s)), int(round(q[1] * s)))
+        if np.isfinite(self.back_px[i]).all():
+            cv2.line(frame, at(self.back_px[i]), at(p), (255, 200, 0), 1, cv2.LINE_AA, 4)
+        h = np.radians(f.head_deg[i])
+        if np.isfinite(h):
+            e = p + np.array([np.cos(h), -np.sin(h)]) * 26
+            cv2.arrowedLine(frame, at(p), at(e), (0, 0, 255), 2, cv2.LINE_AA, 4, .35)
+        cv2.circle(frame, at(p), 3 * s, (0, 255, 0) if not f.held[i] else (0, 200, 255), -1, cv2.LINE_AA, 4)
+        self._close_up(frame, i)
+
+    def _close_up(self, frame, i, corner=(958, 414), side=212):
+        """The rat enlarged, from the camera that sees it best, with its points and head direction."""
+        f = self.f
+        k = f.best_view[i]
+        if self.cuts is None or k < 0:
+            return
+        if k < self.cut_at or k > self.cut_at + 600:
+            self.cuts.set(cv2.CAP_PROP_POS_FRAMES, int(k))
+            self.cut_at = int(k)
+        while self.cut_at < k and self.cuts.grab():
+            self.cut_at += 1
+        ok, w = self.cuts.read()
+        self.cut_at += 1
+        if not ok:
+            return
+        z = side / w.shape[0]
+        w = cv2.resize(w, (side, side), interpolation=cv2.INTER_CUBIC)
+        q = int(self.view_camera[k])
+        h = np.array([self.g.heights.get(n, self.g.heights["default"]) for n in f.points])
+        uv = (self.g.maze_to_camera(q, f.xy[i], h) - self.corner[k] + .5) * z
+        for j, (u, v) in enumerate(uv):
+            if np.isfinite(u) and np.isfinite(v):
+                cv2.circle(w, (int(u), int(v)), 2, (255, 200, 0) if j > 3 else (0, 220, 255), -1, cv2.LINE_AA)
+        a = np.radians(f.head_deg[i])
+        if np.isfinite(a) and np.isfinite(f.neck[i]).all():
+            two = f.neck[i] + np.array([[0, 0], [np.cos(a), -np.sin(a)]]) * [[1.], [11.]]
+            n, e = (self.g.maze_to_camera(q, two, self.g.heights["neck"]) - self.corner[k] + .5) * z
+            if np.isfinite([*n, *e]).all():
+                cv2.arrowedLine(w, (int(n[0]), int(n[1])), (int(e[0]), int(e[1])), (0, 0, 255), 2, cv2.LINE_AA, 0, .25)
+                cv2.circle(w, (int(n[0]), int(n[1])), 4, (0, 255, 0), -1, cv2.LINE_AA)
+        cv2.rectangle(w, (0, 0), (side - 1, side - 1), (200, 200, 200), 1)
+        head = f"head {f.head_deg[i]:.0f} deg" if np.isfinite(f.head_deg[i]) else "head: uncertain"
+        cv2.putText(w, f"camera {q}   {head}", (6, 15), FONT, .95, (0, 0, 0), 3, cv2.LINE_AA)
+        cv2.putText(w, f"camera {q}   {head}", (6, 15), FONT, .95, (255, 255, 255), 1, cv2.LINE_AA)
+        x, y = corner
+        frame[y:y + side, x:x + side] = w
+
+    # ------------------------------------------------------------- files
+    def columns(self, frames):
+        """More columns for <session>_Coordinates_Full.csv, one row per session frame."""
+        f = self.f
+        i = np.asarray(frames, int)
+        ok = (i >= 0) & (i < len(f.time))
+        j = np.where(ok, i, 0)
+        nan = lambda a: np.where(ok, a[j], np.nan)
+        d = {"MidBack_X": nan(self.back_px[:, 0]).round(2), "MidBack_Y": nan(self.back_px[:, 1]).round(2),
+             "Head_Direction_deg": nan(f.head_deg).round(1), "Rat_Certainty": nan(f.conf).round(3),
+             "Neck_From": np.where(ok, f.neck_from[j], 0), "Cameras_Used": np.where(ok, f.n_cams[j], 0),
+             "Cameras_Apart_cm": nan(f.apart).round(2), "Rat_In_Hand": np.where(ok, f.held[j], False).astype(int)}
+        return pd.DataFrame(d)
+
+    def table_cm(self, trial=None):
+        """Everything in real centimetres on the maze map, one row per session frame."""
+        f = self.f
+        t = {"Frame_Index": np.arange(len(f.time)), "Seconds": f.time.round(5)}
+        if trial is not None:
+            t["Trial_Num"] = trial
+        t.update({"neck_x_cm": f.neck[:, 0].round(2), "neck_y_cm": f.neck[:, 1].round(2),
+                  "midback_x_cm": f.midback[:, 0].round(2), "midback_y_cm": f.midback[:, 1].round(2),
+                  "head_direction_deg": f.head_deg.round(1), "neck_from": f.neck_from, "head_from": f.head_from,
+                  "certainty": f.conf.round(3), "cameras": f.n_cams, "cameras_apart_cm": f.apart.round(2),
+                  "in_hand": f.held.astype(int)})
+        for k, n in enumerate(f.points):
+            t[f"{n}_x_cm"], t[f"{n}_y_cm"], t[f"{n}_p"] = f.xy[:, k, 0].round(2), f.xy[:, k, 1].round(2), f.p[:, k].round(2)
+        return pd.DataFrame(t)
+
+    def write_geometry(self, path):
+        """The scale and the node positions of this session's tracking picture, for the later steps."""
+        g = self.g
+        Path(path).write_text(json.dumps(dict(
+            track_mode="cameras", px_per_m=round(100 * g.px_per_cm, 4), origin_px=g.origin.round(3).tolist(),
+            picture=[1176, 712], nodes_px={n: list(p) for n, p in self.nodes.items()},
+            position="neck", head_direction="degrees, 0 = right on the maze map, 90 = up, counter-clockwise",
+            clock=self.clock.qc, calibration=g.data["made_on"]), indent=1), encoding="utf-8")
