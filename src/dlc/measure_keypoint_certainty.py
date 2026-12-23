@@ -2,12 +2,15 @@
 
     python measure_keypoint_certainty.py <model folder> <labels.csv> "<frames>/f{n:02d}.png" [more pairs ...]
 
+With as many networks as step 4 will use (KEYPOINT_MODELS, default 1): together they are more certain.
+
 Uses only the frames of the splits val and test, which the networks did not train on. Writes
 "error_at_certainty" (certainties, expected errors in cm) into <model folder>/keypoints.json;
 camera_fusion.py weighs the cameras with it. Without it the values measured for rat13_v2 count.
 """
 import csv
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -36,7 +39,7 @@ def table(error, certainty, at=AT, enough=25):
 
 def main(folder, pairs):
     from keypoints import KeypointModel
-    m = KeypointModel(folder)
+    m = KeypointModel(folder, max_models=int(os.environ.get("KEYPOINT_MODELS", "").strip() or 1))
     E, P = [], []
     for labels, frames in pairs:
         rows = [r for r in csv.DictReader(open(labels, encoding="utf-8-sig")) if r.get("split") in ("val", "test")]

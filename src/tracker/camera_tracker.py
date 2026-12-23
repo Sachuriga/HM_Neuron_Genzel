@@ -33,6 +33,7 @@ for _p in (str(_SRC / "tracker"), str(_SRC)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+from camera_clock import save_npz
 from keypoints import KeypointModel, cut_window
 from maze_geometry import PICTURE, MazeGeometry
 
@@ -337,7 +338,7 @@ def track_views(videos, frame_index, out_file, detector, keypoints, geometry=Non
                 error_at_certainty=keypoints.cfg.get("error_at_certainty"),
                 seconds=round(time.time() - t0, 1), clock={a: round(b, 1) for a, b in clock.items()},
                 keypoint_model=keypoints.cfg.get("source"), finds=len(S), views=len(V))
-    np.savez_compressed(out_file, finds=S, view_frame=V[:, 0].astype(np.int32), view_camera=V[:, 1].astype(np.int8),
+    save_npz(out_file, finds=S, view_frame=V[:, 0].astype(np.int32), view_camera=V[:, 1].astype(np.int8),
                         view_eye_frame=V[:, 2].astype(np.int32), view_conf=V[:, 3].astype(np.float32),
                         view_held=V[:, 4].astype(np.float32), view_corner=V[:, 5:7].astype(np.int16),
                         view_xy=V[:, 7:7 + 2 * k].reshape(-1, k, 2).astype(np.float32),
@@ -365,4 +366,4 @@ def new_keypoints(views_file, cuts_file, keypoints, say=print, batch=512):
     info = json.loads(str(v["info"]))
     info.update(points=keypoints.points, keypoint_model=keypoints.cfg.get("source"), error_at_certainty=keypoints.cfg.get("error_at_certainty"))
     v.update(view_xy=np.concatenate(XY).astype(np.float32), view_p=np.concatenate(P).astype(np.float32), info=json.dumps(info))
-    np.savez_compressed(views_file, **v)
+    save_npz(views_file, **v)

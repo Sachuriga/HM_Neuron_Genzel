@@ -24,6 +24,9 @@ RAT, RESEARCHER = 1, 2
 SURE = .55                 # a find this certain is a rat (tested: rat_outline_v1)
 MAYBE = .30                # ... this one only next to a sure one, in place or in time
 HELD = .08                 # this share of the rat's outline under a researcher: it is in the hand
+HELD_GAP_S = .5            # a shorter pause between two such moments: still in the hand
+FREE_S = 1.                # let go means free for at least this long ...
+TOUCH_CM = 20              # ... when a researcher is this near
 MIN_P = .30                # a keypoint below this certainty does not count
 SAME_RAT_CM = 14           # two views further apart are not the same animal (one is a mirror image)
 SPLIT_CM = 5               # neck further apart than this in two cameras: only the better view counts
@@ -249,12 +252,16 @@ def fuse(v, clock, time, geometry=None, say=print):
         with np.errstate(invalid="ignore", divide="ignore"):
             out.xy[f] = (np.nan_to_num(M[gr]) * w[..., None]).sum(0) / s[:, None]
         out.p[f] = p[gr].max(0)
-        out.n_cams[f] = len(gr)
+        out.n_cams[f] = len(set(Q[gr]))
         out.cams[f] = np.bitwise_or.reduce(1 << (Q[gr] - 1))
         out.best_view[f] = gr[0]
+    for a, b in _runs(~out.held):                            # a moment free between two moments in the hand
+        if a > 0 and b < n and out.time[b] - out.time[a - 1] <= HELD_GAP_S:
+            out.held[a:b] = True
     _clean(out, ix)
     _head(out, ix, table)
     out.researchers = researchers(v["finds"], g, n, info["detect_every"])
+    _still_in_the_hand(out, g)
     out.info = info
     s = out.found
     if say:
@@ -345,6 +352,27 @@ def _clean(o, ix):
             o.neck_from[:] = src
 
 
+def _still_in_the_hand(o, g):
+    """While a rat is carried over the maze it is sometimes seen well for a few pictures, with the
+    glove hidden or not recognised. Really let go, it stays free. A free stretch shorter than FREE_S
+    beside a researcher is therefore still the hand; else a trial would begin, and the start node be
+    judged, seconds too early."""
+    px = g.to_picture(o.neck)
+    free = o.found & ~o.held & np.isfinite(px).all(1)
+    for a, b in _runs(~free):                               # a few pictures without a find do not end a free stretch
+        if a > 0 and b < len(free) and o.time[b] - o.time[a - 1] <= .25 and not o.held[a:b].any():
+            free[a:b] = True
+    for a, b in _runs(free):
+        if o.time[b - 1] - o.time[a] >= FREE_S or b == len(free):
+            continue
+        near = np.inf
+        for i in range(a, b):
+            for x1, y1, x2, y2 in o.researchers[i] if np.isfinite(px[i]).all() else ():
+                near = min(near, np.hypot(max(x1 - px[i, 0], 0, px[i, 0] - x2), max(y1 - px[i, 1], 0, px[i, 1] - y2)))
+        if near <= TOUCH_CM * g.px_per_cm:
+            o.held[a:b] = True
+
+
 def _head(o, ix, table=ERROR_AT_CERTAINTY):
     """Best turn of the mean head onto snout, ears and midbrain, each point counted by its expected error."""
     names = list(HEAD)
@@ -392,8 +420,9 @@ def _head(o, ix, table=ERROR_AT_CERTAINTY):
 # ------------------------------------------------------------------------- researchers
 def researchers(finds, g, n, every):
     """Per session frame the boxes of the researchers in the tracking picture. One person is
-    seen in parts by several cameras; the parts that touch where the cameras meet are one box,
-    as they were for a detector that looks at the stitched picture."""
+    seen in parts by several cameras; the parts of different cameras that touch where the
+    cameras meet are one box, as they were for a detector that looks at the stitched picture.
+    Two boxes of the same camera are two persons."""
     out = [[] for _ in range(n)]
     r = finds[(finds[:, 2] == RESEARCHER) & (finds[:, 3] >= RESEARCHER_CONF)]
     if not len(r):
@@ -413,7 +442,7 @@ def researchers(finds, g, n, every):
         hi = np.minimum(px.max(1), tile[q][2:])
         for i, a, b in zip(m[:, 0].astype(int), lo, hi):
             if (b - a > 4).all():
-                boxes.setdefault(i, []).append([*a, *b])
+                boxes.setdefault(i, []).append([*a, *b, {int(q)}])
     for i, B in boxes.items():
         B = [list(b) for b in B]
         joined = True
@@ -422,13 +451,13 @@ def researchers(finds, g, n, every):
             for a in range(len(B)):
                 for b in range(a + 1, len(B)):
                     A_, C = B[a], B[b]
-                    if A_[0] - 8 <= C[2] and C[0] - 8 <= A_[2] and A_[1] - 8 <= C[3] and C[1] - 8 <= A_[3]:
-                        B[a] = [min(A_[0], C[0]), min(A_[1], C[1]), max(A_[2], C[2]), max(A_[3], C[3])]
+                    if not A_[4] & C[4] and A_[0] - 8 <= C[2] and C[0] - 8 <= A_[2] and A_[1] - 8 <= C[3] and C[1] - 8 <= A_[3]:
+                        B[a] = [min(A_[0], C[0]), min(A_[1], C[1]), max(A_[2], C[2]), max(A_[3], C[3]), A_[4] | C[4]]
                         del B[b]
                         joined = True
                         break
                 if joined:
                     break
         for j in range(i, min(i + every, n)):                          # until the next look of the detector
-            out[j] = [tuple(round(float(x), 1) for x in b) for b in B]
+            out[j] = [tuple(round(float(x), 1) for x in b[:4]) for b in B]
     return out

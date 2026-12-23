@@ -13,6 +13,7 @@ divided by the sampling rate, i.e. the clock of the spikes, the LFP and the NWB.
 from __future__ import annotations
 
 import json
+import os
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -187,6 +188,13 @@ def led_pulses(video, clock, stretches=8, seconds=40):
     return {c: (*leds[c], [np.concatenate(t) for t in times[c]]) for c in leds if times[c][0]}
 
 
+def save_npz(path, **arrays):
+    """Complete or not at all: a run that is broken off must not leave half a file."""
+    tmp = Path(str(path) + ".part.npz")
+    np.savez_compressed(tmp, **arrays)
+    os.replace(tmp, path)
+
+
 # --------------------------------------------------------------- all cameras on the ephys clock
 class SessionClock:
     """Session seconds (ephys clock) of every frame of every camera.
@@ -214,7 +222,7 @@ class SessionClock:
         return np.where(np.abs(t[i] - s) < .75 / FPS, i, -1)
 
     def save(self, path):
-        np.savez_compressed(path, delay_per_px=self.delay_per_px, qc=json.dumps(self.qc),
+        save_npz(path, delay_per_px=self.delay_per_px, qc=json.dumps(self.qc),
                             **{f"cam{q}": t for q, t in self.cams.items()})
 
     @classmethod
@@ -232,7 +240,7 @@ def _dio_files(ip):
     return out
 
 
-def fit_session(ip_folder, delay_per_px, camera_delay, threads=12, say=print):
+def fit_session(ip_folder, delay_per_px, camera_delay, threads=12, say=print, session_time=None):
     """Per-camera session clock of one recording, straight from the .meta files, the LEDs and
     the Trodes inputs.
 
@@ -240,6 +248,8 @@ def fit_session(ip_folder, delay_per_px, camera_delay, threads=12, say=print):
     The blue LED gives the exact time. The red one only tells which blue blink it is: where both
     shine on one spot the red signal has to be smoothed, and then the slow brightness changes
     of the camera after each switch make it 10 to 15 ms late.
+    session_time: the seconds of the session frames from step 2. Only used to say which blink it
+    is: blue alone repeats every 0.4 s, and the clocks of the two computers can be further apart.
     Raises SyncError when the LEDs contradict each other or the clocks do not fit."""
     ip = Path(ip_folder)
     clocks = read_all_clocks(ip)
@@ -300,6 +310,18 @@ def fit_session(ip_folder, delay_per_px, camera_delay, threads=12, say=print):
         if np.abs(rest).max() > .03:
             raise SyncError(f"red and blue LED disagree by {1000 * rest[0]:.0f} / {1000 * rest[1]:.0f} ms (start / end)")
         blue = [v + turns * PERIOD["blue"] for v in blue]
+    elif blue and session_time is not None:                         # no red LED: nearest to step 2
+        n = min(len(session_time), min(len(c.t) for c in clocks.values()))
+        mean = np.mean([c.t[:n] - zero + camera_delay.get(q, 0.) for q, c in clocks.items()], 0)
+        gap = float(np.median(np.asarray(session_time, float)[:n] - mean)) - float(np.median(blue))
+        turns = int(np.round(gap / PERIOD["blue"]))
+        if abs(gap - turns * PERIOD["blue"]) > .15:
+            raise SyncError(f"no camera shows the red LED, and the time of step 2 lies {1000 * abs(gap - turns * PERIOD['blue']):.0f} ms "
+                            "between two blinks of the blue one: it cannot be said which blink is which")
+        blue = [v + turns * PERIOD["blue"] for v in blue]
+        say(f"[clock] no usable red LED: the blinks were counted with the time of step 2 ({turns:+d} blinks)")
+    elif blue:
+        raise SyncError("no camera shows the red LED: it cannot be said which blink of the blue one is which")
     exact = "blue" if len(blue) >= 2 else "red"
     o = np.median(np.array(blue if exact == "blue" else red), 0)
     per_cam = {q: 1000 * float(np.mean(v - o + (turns * PERIOD["blue"] if c == "blue" else 0)))

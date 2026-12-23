@@ -556,8 +556,13 @@ def run_worker(ip, op, steps, out):
     on_cameras = _str_env("TRACK_MODE", default="stitched").lower() == "cameras"
     if "4" in steps and (on_cameras or (ip / "stitched.mp4").exists()):
         log(out, "[STEP 4] Running Tracker" + (" on the 12 separate cameras..." if on_cameras else "..."))
-        run([PYTHON, "-u", "./src/tracker/TrackerYolov11.py", "--input_folder", ip,
-             "--output_folder", op, "--onnx_weight", os.environ.get("ONNX_WEIGHTS_PATH", "")], out=out)
+        failed = run([PYTHON, "-u", "./src/tracker/TrackerYolov11.py", "--input_folder", ip,
+                      "--output_folder", op, "--onnx_weight", os.environ.get("ONNX_WEIGHTS_PATH", "")], out=out)
+        if failed and on_cameras:
+            # it stopped before anything was tracked (clock, cameras, videos): plots and NWB
+            # would be made again from the positions of an earlier tracking
+            log(out, "[ERROR] Step 4 stopped, see the message above. Steps 5, d, n and the NWB behaviour are skipped for this session.")
+            steps = "".join(s for s in steps if s not in "45dn")
 
     # --- STEP 5: plotting ---
     if "5" in steps and Path("./src/tracker/plot_trials.py").exists():

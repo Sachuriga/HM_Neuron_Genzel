@@ -443,7 +443,9 @@ def create_position_obj(pos_name, df, rate=30.0, geometry=None) -> Position:
                          f"{geometry['px_per_m']:g} pixels per metre"),
             data=xy,
             unit="pixels",
-            reference_frame="(0,0) is bottom left corner",
+            # the picture's own axes; the text of the stitched mode is kept as it always was
+            reference_frame=("(0,0) is bottom left corner" if geometry is None else
+                             "(0,0) is the top left corner of the maze map, x to the right, y DOWN"),
             **time_axis_arguments(df, rate),
         ))
     return position
@@ -458,7 +460,8 @@ def create_head_direction_obj(name, df, rate=30.0):
         description="direction of the head from ears, snout and midbrain; NaN where it is uncertain",
         data=angle,
         unit="radians",
-        reference_frame="0 = to the right on the maze map, pi/2 = up, counter-clockwise",
+        reference_frame="0 = to the right on the maze map, pi/2 = up, counter-clockwise "
+                        "(Position has y pointing down: movement direction = atan2(-dy, dx))",
         **time_axis_arguments(df, rate),
     ))
 # ---------------------------------------------------------------------------

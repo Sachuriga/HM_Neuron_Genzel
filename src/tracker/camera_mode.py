@@ -14,6 +14,7 @@ Settings (hm_tracker_paths.txt):
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -46,7 +47,7 @@ def _setting(name, given=None, folder=False):
 def session_seconds(op):
     """The clock of the session frames, written by step 2."""
     op = Path(op)
-    hits = [op / "stitched_framewise_seconds.csv"] + sorted(op.glob("*_framewise_seconds.csv"))
+    hits = [op / "stitched_framewise_seconds.csv"] + sorted(p for p in op.glob("*_framewise_seconds.csv") if not p.name.startswith("._"))
     for f in hits:
         if f.exists():
             return pd.read_csv(f).iloc[:, 1].to_numpy(float), f
@@ -68,13 +69,14 @@ def prepare(ip_folder, op_folder, stem, detector=None, keypoints=None, again=Fal
     kp = _setting("KEYPOINT_MODEL_PATH", keypoints, folder=True)
     votes = int(os.environ.get("KEYPOINT_MODELS", "").strip() or 1)
 
+    counts = check_videos(videos, say)
     delay = g.data["exposure_delay_s_per_px"]
     camera_delay = {int(q): v for q, v in g.data.get("camera_delay_s", {}).items()}
     clock = camera_clock.SessionClock.load(saved) if saved.exists() and not again else None
     if clock is None or clock.qc.get("calibration") != [delay, camera_delay_key(camera_delay)]:
         say("[cameras] putting the 12 cameras on the ephys clock ...", flush=True)
         try:
-            clock = camera_clock.fit_session(ip, delay, camera_delay, say=say)
+            clock = camera_clock.fit_session(ip, delay, camera_delay, say=say, session_time=time)
         except camera_clock.SyncError as e:
             raise SystemExit(f"\n*** The cameras cannot be put on the ephys clock: {e}\n*** Nothing was tracked.")
         clock.qc["calibration"] = [delay, camera_delay_key(camera_delay)]
@@ -82,16 +84,25 @@ def prepare(ip_folder, op_folder, stem, detector=None, keypoints=None, again=Fal
     q = clock.qc
     say(f"[cameras] clock: cameras {q['spread_ms']['start']:.0f} to {q['spread_ms']['end']:.0f} ms apart (corrected); "
         f"LED against ephys, worst camera {max(map(abs, q['camera_error_ms'].values())):.1f} ms")
-    n = min(len(time), min(map(len, clock.cams.values())) + 5)
+    # a camera that stopped early only ends the session for itself
+    n = min(len(time), sorted(map(len, clock.cams.values()))[len(clock.cams) // 2] + 5)
     time = time[:n]
     index = {c: clock.frame_at(c, time) for c in clock.cams}
-    lost = {c: float(np.mean(v < 0)) for c, v in index.items() if np.mean(v < 0) > .01}
+    whole = {c: (index[c] >= 0) | (time > t[-1]) for c, t in clock.cams.items()}
+    lost = {c: round(float(np.mean(~v)), 3) for c, v in whole.items() if np.mean(~v) > .01}
     if lost:
         raise SystemExit(f"*** {clock_file.name} does not fit the camera clocks (frames without a partner: {lost}). Run step 2 again.")
+    for c, t in clock.cams.items():
+        if t[-1] < time[-1] - 2:
+            say(f"[cameras] *** camera {c} stopped recording at {t[-1] / 60:.1f} min; the rat cannot be seen by it after that")
 
-    want = dict(detector=str(det), keypoints=str(kp), votes=votes, start=start, stop=n if stop is None else min(stop, n))
-    complete = views.exists() and picture.exists() and cuts.exists()
-    have = json.loads(str(np.load(views)["info"])).get("made_with") if complete and not again else None
+    want = dict(detector=fingerprint(det), keypoints=fingerprint(kp), votes=votes, videos=counts,
+                start=start, stop=n if stop is None else min(stop, n))
+    old = _saved(views) if views.exists() and picture.exists() and cuts.exists() and not again else None
+    have = old and json.loads(str(old["info"])).get("made_with")
+    if have and not same_times(old, clock, time):
+        say("[cameras] the session clock changed since the videos were looked at (step 2 again, or repaired): looking again")
+        have = None
     if have != want:
         import camera_tracker as ct
         if have and {**have, "keypoints": 0, "votes": 0} == {**want, "keypoints": 0, "votes": 0}:
@@ -108,9 +119,62 @@ def prepare(ip_folder, op_folder, stem, detector=None, keypoints=None, again=Fal
             os.replace(tmp[1], cuts)
         z = dict(np.load(views))
         z["info"] = json.dumps({**info, "made_with": want})      # last: marks the result as complete
-        np.savez_compressed(views, **z)
+        camera_clock.save_npz(views, **z)
     v = dict(np.load(views))
     return CameraSource(camera_fusion.fuse(v, clock, time, g, say=say), g, clock, picture, start, cuts, v)
+
+
+def fingerprint(path):
+    """Says whether a model is still the same one: name and content of its files."""
+    path = Path(path)
+    files = sorted(p for p in path.iterdir() if p.is_file()) if path.is_dir() else [path]
+    h = hashlib.md5()
+    for f in files:
+        h.update(f.name.encode())
+        with open(f, "rb") as fh:
+            h.update(fh.read(1 << 20))
+            h.update(str(f.stat().st_size).encode())
+            fh.seek(max(f.stat().st_size - (1 << 20), 0))
+            h.update(fh.read())
+    return f"{path.name} {h.hexdigest()[:12]}"
+
+
+def check_videos(videos, say=print):
+    """{camera: pictures in the video}. Every row of the .meta file is one picture; a video that is
+    broken or shorter would shift all its pictures in time, or leave the camera blind."""
+    out, bad = {}, []
+    for q, p in videos.items():
+        cap = cv2.VideoCapture(str(p))
+        out[str(q)] = have = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) if cap.isOpened() else 0
+        cap.release()
+        with open(p.with_suffix(".meta"), "rb") as f:
+            rows = sum(b.count(b"\n") for b in iter(lambda: f.read(1 << 20), b"")) - 1
+        if abs(have - rows) > 1:
+            bad.append(f"camera {q}: {have} pictures in the video, {rows} in the .meta file")
+    if bad:
+        raise SystemExit("*** These videos are broken or incomplete, their times would be wrong:\n    " + "\n    ".join(bad)
+                         + "\n*** Nothing was tracked.")
+    return out
+
+
+def _saved(views):
+    """The result of an earlier run, or None when it was broken off while it was written."""
+    try:
+        z = np.load(views)
+        return {k: z[k] for k in ("info", "view_frame", "view_camera", "view_eye_frame")}
+    except Exception:
+        return None
+
+
+def same_times(views, clock, time, limit=.75 / 30):
+    """Do the pictures of an earlier run still belong to their session frames?"""
+    f, q, e = views["view_frame"], views["view_camera"].astype(int), views["view_eye_frame"]
+    if not len(f):
+        return True
+    if f.max() >= len(time):
+        return False
+    late = np.concatenate([np.abs(clock.cams[c][e[q == c]] - time[f[q == c]]) for c in np.unique(q)])
+    return bool(np.mean(late > limit) < .001)
 
 
 def camera_delay_key(delays):
@@ -120,7 +184,8 @@ def camera_delay_key(delays):
 
 def check_cameras(videos, g, say=print, limit=6.):
     """Has a camera been moved since the calibration? Compares picture details with the reference
-    pictures (src/tools/maze_reference_2026/). Returns {camera: shift in px}; stops above `limit`."""
+    pictures (src/tools/maze_reference_2026/). Returns {camera: shift in px}; stops above `limit`, and
+    when a camera cannot be compared at all (CAMERA_CHECK=0 goes on in that case)."""
     ref = Path(__file__).resolve().parent.parent / "tools" / "maze_reference_2026"
     out = {}
     orb = cv2.ORB_create(2500)
@@ -147,17 +212,28 @@ def check_cameras(videos, g, say=print, limit=6.):
         m = cv2.BFMatcher(cv2.NORM_HAMMING, True).match(d1, d2)
         a = np.float32([k1[x.queryIdx].pt for x in m])
         b = np.float32([k2[x.trainIdx].pt for x in m])
-        near = np.hypot(*(a - b).T) < 60
-        if near.sum() < 12:
-            continue
-        H, ok = cv2.estimateAffinePartial2D(a[near], b[near], ransacReprojThreshold=2.5, maxIters=4000)
-        if H is None or ok.sum() < 20:
-            say(f"[cameras] camera {q}: too few details to check its position")
+        H = None
+        for reach in (60, 1000):                                      # far away only when nothing fits near by
+            near = np.hypot(*(a - b).T) < reach
+            if near.sum() < 12:
+                continue
+            H, ok = cv2.estimateAffinePartial2D(a[near], b[near], ransacReprojThreshold=2.5, maxIters=4000)
+            if H is not None and ok.sum() >= 20:
+                break
+            H = None
+        if H is None:
             continue
         c = np.array([[100, 200], [500, 200], [100, 600], [500, 600]], float)
         out[str(q)] = round(float(np.hypot(*((c @ H[:, :2].T + H[:, 2]) - c).T).max()), 2)
     bad = {q: v for q, v in out.items() if v > limit}
     say(f"[cameras] position of the cameras against the calibration, largest shift {max(out.values(), default=0):.1f} px")
+    unknown = [q for q in videos if str(q) not in out]
+    if unknown and not bad:
+        text = f"The position of camera {', '.join(map(str, unknown))} cannot be compared with the calibration"
+        if os.environ.get("CAMERA_CHECK", "").strip() != "0":
+            raise SystemExit(f"*** {text}: moved far, exchanged, or a very dark picture.\n*** Look at the video. "
+                             "If the camera hangs as always, set CAMERA_CHECK=0 and run again.")
+        say(f"[cameras] *** {text}; going on because of CAMERA_CHECK=0")
     if bad:
         raise SystemExit("*** These cameras hang differently than in the calibration (shift in px): "
                          + ", ".join(f"camera {q}: {v:.0f}" for q, v in bad.items())

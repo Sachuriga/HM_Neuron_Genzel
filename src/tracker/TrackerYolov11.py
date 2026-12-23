@@ -634,7 +634,16 @@ class Tracker:
         # the with_frames copy step d made from the previous tracking is now out of
         # date, and the later steps read it first
         drop_stale_with_frames(self.out_path)
-        if self.cameras is not None:
+        if self.cameras is None:
+            # an earlier run on the separate cameras left its scale and node positions here; the
+            # later steps would use them on the positions of the stitched picture just written
+            stem = os.path.join(self.out_path, f"{self.date}_Rat{self.rat}")
+            if os.path.exists(f"{stem}_tracking_geometry.json"):
+                for old in ("_tracking_geometry.json", "_Tracking_cm.csv", "_Coordinates_Full_with_frames.csv"):
+                    if os.path.exists(stem + old):
+                        os.remove(stem + old)
+                        print(f">> Removed {os.path.basename(stem)}{old}: it belongs to the earlier tracking on the separate cameras")
+        else:
             # the keypoints are there already: the file step d would make, for the NWB
             full = pd.concat([df_tracking, self.cameras.points_around_midbrain(df_tracking['Frame_Index'])], axis=1)
             full.to_csv(save_path[:-4] + "_with_frames.csv", index=False)
