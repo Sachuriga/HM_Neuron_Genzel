@@ -338,7 +338,7 @@ class CameraSource:
         nan = lambda a: np.where(ok, a[j], np.nan)
         d = {"MidBack_X": nan(self.back_px[:, 0]).round(2), "MidBack_Y": nan(self.back_px[:, 1]).round(2),
              "Head_Direction_deg": nan(f.head_deg).round(1), "Head_Error_deg": nan(f.head_err).round(1), "Rat_Certainty": nan(f.conf).round(3),
-             "Neck_From": np.where(ok, f.neck_from[j], 0), "Cameras_Used": np.where(ok, f.n_cams[j], 0),
+             "Neck_Height_cm": nan(f.neck_height).round(1), "Neck_From": np.where(ok, f.neck_from[j], 0), "Cameras_Used": np.where(ok, f.n_cams[j], 0),
              "Cameras_Apart_cm": nan(f.apart).round(2), "Rat_In_Hand": np.where(ok, f.held[j], False).astype(int)}
         return pd.DataFrame(d)
 
@@ -362,12 +362,14 @@ class CameraSource:
         if trial is not None:
             t["Trial_Num"] = trial
         t.update({"neck_x_cm": f.neck[:, 0].round(2), "neck_y_cm": f.neck[:, 1].round(2),
+                  "neck_height_cm": f.neck_height.round(1),
                   "midback_x_cm": f.midback[:, 0].round(2), "midback_y_cm": f.midback[:, 1].round(2),
                   "head_direction_deg": f.head_deg.round(1), "head_error_deg": f.head_err.round(1), "neck_from": f.neck_from, "head_from": f.head_from,
                   "certainty": f.conf.round(3), "cameras": f.n_cams, "cameras_apart_cm": f.apart.round(2),
                   "in_hand": f.held.astype(int)})
-        for k, n in enumerate(f.points):
-            t[f"{n}_x_cm"], t[f"{n}_y_cm"], t[f"{n}_p"] = f.xy[:, k, 0].round(2), f.xy[:, k, 1].round(2), f.p[:, k].round(2)
+        for k, n in enumerate(f.points):          # the points as they were seen; "neck" above is the position, with short gaps filled
+            c = f"{n}_seen" if n == "neck" else n
+            t[f"{c}_x_cm"], t[f"{c}_y_cm"], t[f"{n}_p"] = f.xy[:, k, 0].round(2), f.xy[:, k, 1].round(2), f.p[:, k].round(2)
         return pd.DataFrame(t)
 
     def write_geometry(self, path):

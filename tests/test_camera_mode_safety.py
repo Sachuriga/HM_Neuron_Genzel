@@ -210,6 +210,24 @@ def test_two_persons_in_one_camera_stay_two():
     assert len(CF.researchers(np.array(twice, float), g, 10, 2)[6]) == 1          # the same person found twice
 
 
+def test_an_unsure_frame_between_sure_ones_is_filled():
+    import test_camera_mode as A
+    g = MazeGeometry()
+    clock = K.SessionClock({3: np.arange(300) / 30.006}, 3.96e-5)
+    time = np.arange(5, 95) / 30.006
+    path = lambda t: g.nodes["302"] + [5 + 12 * t, 0]
+    v = A._views(g, clock, path, lambda t: 0., (3,), time)
+    for a, b, points in ((30, 33, slice(None)), (50, 70, [4])):       # all points unsure for 0.1 s; only the neck for 0.7 s
+        m = np.flatnonzero((v["view_frame"] >= a) & (v["view_frame"] < b))
+        for r in m:
+            v["view_xy"][r][points] += [0, 16]
+            v["view_p"][r][points] = .4
+    o = CF.fuse(v, clock, time, g, say=None)
+    want = np.array([path(t) for t in time])
+    assert np.linalg.norm(o.neck - want, axis=1).max() < .5
+    assert (o.neck_from[30:33] == CF.FILLED).all() and (o.neck_from[52:68] == CF.FROM_OTHER_POINTS).all()
+
+
 def test_cameras_are_counted_not_finds():
     import test_camera_mode as A
     g = MazeGeometry()

@@ -201,6 +201,56 @@ def test_a_find_off_the_path_is_not_the_rat(g, run):
     assert not o.found.any()
 
 
+def _stand_up(g, clock, time, at, cams, height, **more):
+    """A rat that stands up between 1.0 and 2.2 s: its front `height(t)` cm higher than usual."""
+    front = {n: k for n, k in zip(POINTS, (1.15, 1., 1., 1., 1., .8, .8, .7, .45, .1, .1, .1, 0.))}
+    v = _views(g, clock, lambda t: at, lambda t: 0., cams, time, **more)
+    h = np.array([g.heights[n] for n in POINTS])
+    rel = SHAPE.copy()
+    for r, (i, q) in enumerate(zip(v["view_frame"], v["view_camera"])):
+        up = height(time[i])
+        xy = at + rel * [1 - .5 * min(up / 15, 1), 1]                      # from above it looks shorter
+        v["view_xy"][r] = g.maze_to_camera(q, xy, h + up * np.array([front[n] for n in POINTS]))
+    return v
+
+
+def test_a_rat_that_stands_up_stays_in_its_place(g, run):
+    """Its neck is 20 cm higher for a second. Every camera alone sees it beside its place."""
+    clock, time = _clock({1: .040, 7: -.035, 8: .010}, 300), run[1]
+    at = np.array([-212., 112.])                              # beside node 401, seen by cameras 1, 7 and 8
+    height = lambda t: 15 * np.clip(min(t - 1., 2.2 - t) / .25, 0, 1)
+    v = _stand_up(g, clock, time, at, (1, 7, 8), height)
+    alone = [CF.fuse({k: (x[v["view_camera"] == q] if k.startswith("view") else x) for k, x in v.items()}, clock, time, g, say=None) for q in (1, 7, 8)]
+    apart = max(np.nanmax(np.linalg.norm(a.neck - b.neck, axis=1)) for a in alone for b in alone)
+    assert apart > 6                                          # without the height the cameras contradict each other
+    assert all(np.isnan(a.neck_height).all() for a in alone)
+    o = CF.fuse(v, clock, time, g, say=None)
+    want = np.array([height(t) for t in time])
+    assert np.nanmax(np.linalg.norm(o.neck - at, axis=1)) < .8
+    assert np.nanmax(np.abs(o.neck_height - g.heights["neck"] - want)) < 2.5
+    assert (o.n_cams == 3).mean() > .95 and np.nanmax(o.apart) < 1.5
+
+
+@pytest.mark.parametrize("cams", [(1, 7), (1, 8), (7, 8)])
+def test_two_cameras_are_enough_for_the_height(g, run, cams):
+    clock, time = _clock({1: .040, 7: -.035, 8: .010}, 300), run[1]
+    at = np.array([-212., 112.])
+    o = CF.fuse(_stand_up(g, clock, time, at, cams, lambda t: 15 * np.clip(min(t - 1., 2.2 - t) / .25, 0, 1)), clock, time, g, say=None)
+    assert (o.n_cams == 2).mean() > .95
+    top = (time > 1.4) & (time < 1.9)
+    assert np.abs(o.neck_height[top] - 19.9).max() < 2 and np.linalg.norm(o.neck[top] - at, axis=1).max() < 1
+
+
+def test_the_height_is_remembered_when_one_camera_is_left(g, run):
+    clock, time = _clock({1: .040, 7: -.035, 8: .010}, 300), run[1]
+    at = np.array([-212., 112.])                              # beside node 401, seen by cameras 1, 7 and 8
+    gone = {(q, i) for q in (7, 8) for i in range(45, 57)}    # only camera 1 for 0.4 s, in the middle of it
+    v = _stand_up(g, clock, time, at, (1, 7, 8), lambda t: 15 * np.clip(min(t - 1., 2.6 - t) / .25, 0, 1), drop=gone)
+    o = CF.fuse(v, clock, time, g, say=None)
+    assert np.nanmax(np.linalg.norm(o.neck - at, axis=1)) < 1.5
+    assert np.nanmax(np.linalg.norm(np.diff(o.neck, axis=0), axis=1)) < .6
+
+
 def test_an_unsure_camera_does_not_pull_the_position(g, run):
     """Camera 4 is 4 cm off, but says itself that it is not sure."""
     clock, time, path = run

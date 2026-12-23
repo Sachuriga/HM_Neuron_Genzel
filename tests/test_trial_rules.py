@@ -147,8 +147,9 @@ class World:
         f = CF.Fused(["snout", "leftear", "rightear", "midbrain", "neck", "leftshoulder", "rightshoulder", "upperback", "midbody",
                       "lefthip", "righthip", "lowerback", "tailbase"], np.arange(n) / FPS + 3.7, xy_, np.ones((n, 13)), neck,
                      np.where(seen, CF.SEEN, CF.NONE), neck + [-6, 0], np.zeros(n), np.zeros(n, int), np.full(n, .9), np.ones(n, int),
-                     np.ones(n, int), np.full(n, np.nan), np.array([self.held(i) for i in range(n)]), seen, np.full(n, 5.), np.full(n, -1),
-                     [[b[:4] for b in self.boxes(i) if b[4] == "researcher"] for i in range(n)], {})
+                     np.ones(n, int), np.full(n, np.nan), np.array([self.held(i) for i in range(n)]), seen,
+                     head_err=np.full(n, 5.), neck_height=np.full(n, np.nan), best_view=np.full(n, -1),
+                     researchers=[[b[:4] for b in self.boxes(i) if b[4] == "researcher"] for i in range(n)])
         return CM.CameraSource(f, GEO, type("Clock", (), {"qc": {}})(), "made up")
 
 

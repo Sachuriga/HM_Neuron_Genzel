@@ -3,7 +3,8 @@
 Reads what camera_tracker.py saw in each camera and gives, for every session frame,
 
   * the 13 body points in the maze (cm), measured at exactly the session time of the frame;
-  * the position of the rat = its NECK, the mid back beside it;
+  * the position of the rat = its NECK, the mid back beside it, and how high the neck is where two
+    cameras see it (a rat that stands up);
   * the head direction in degrees;
   * the researchers, for the trial rules.
 
@@ -28,15 +29,23 @@ HELD_GAP_S = .5            # a shorter pause between two such moments: still in 
 FREE_S = 1.                # let go means free for at least this long ...
 TOUCH_CM = 20              # ... when a researcher is this near
 MIN_P = .30                # a keypoint below this certainty does not count
-SAME_RAT_CM = 14           # two views further apart are not the same animal (one is a mirror image)
-SPLIT_CM = 5               # neck further apart than this in two cameras: only the better view counts
+SAME_RAT_CM = 25           # two views further apart are not the same animal (a rat that stands up is seen far apart)
+AGREE_CM = 3.              # two views agree when their sure points lie this close, with the best height for each
 SURE_CM = 2.5              # only views with a neck this good say whether the cameras agree
 HEAD_MAX_ERROR = 35.       # degrees: a head direction with a larger expected error is left out
+# How far a point can be from its usual height above the floor (cm). Two cameras see how high it really
+# is: a rat that stands up at the wall has its neck 15 to 25 cm up, and a camera alone would put it up
+# to 10 cm beside its place. The height is followed in time (HEIGHT_S: how long it is remembered).
+HEIGHT_SD = {"snout": 7., "leftear": 6., "rightear": 6., "midbrain": 6., "neck": 6., "leftshoulder": 5., "rightshoulder": 5.,
+             "upperback": 5., "midbody": 4., "lefthip": 2.5, "righthip": 2.5, "lowerback": 2.5, "tailbase": 2.}
+HEIGHT_S = 1.5
+MAX_HEIGHT = 45.
 RAMP = 8                   # frames in which a camera takes over from another one, so the position does not jump
 # Expected error (cm) of a keypoint at a given certainty, from 349 labelled frames that the networks
 # had not seen. A model folder can bring its own (keypoints.json: "error_at_certainty").
 ERROR_AT_CERTAINTY = ((0., .2, .35, .45, .55, .65, .75, .85, .95, 1.), (20., 10., 7., 5.5, 4.3, 2.9, 2.3, 1.2, .7, .55))
 FILL_S = .3                # gaps up to this long are filled
+WEAK_CM = 3.5              # a neck with a larger expected error is replaced: by the other points, or by the sure frames around it
 MAX_SPEED = 300.           # cm/s: faster is a mistake
 RESEARCHER_CONF = .50
 
@@ -75,6 +84,7 @@ class Fused:
     apart: np.ndarray                             # cm between the necks of the cameras (NaN with one)
     held: np.ndarray                              # True: a rat, but in the hand of a researcher
     found: np.ndarray                             # True: a rat was found at all (also when held)
+    neck_height: np.ndarray = None                # cm above the floor, NaN = only one camera sees the rat
     head_err: np.ndarray = None                   # expected error of the head direction (degrees; two of three frames are better)
     best_view: np.ndarray = None                  # row of the best camera view in the table of camera_tracker, -1 = none
     researchers: list = field(default_factory=list)      # per frame: [(x1, y1, x2, y2)] in the tracking picture
@@ -83,17 +93,20 @@ class Fused:
 
 # ------------------------------------------------------------------------- one camera -> maze
 def views_in_maze(v, clock, time, g, points):
-    """Every view's keypoints in the maze (cm), moved to the session time of the frame with the
-    movement between the camera's own neighbouring pictures."""
+    """Every view's keypoints in the maze (cm) at their usual height, moved to the session time of the
+    frame with the movement between the camera's own neighbouring pictures. Also how far a point
+    moves on the map for every cm it is higher (the viewing ray)."""
     F, Q, E = v["view_frame"], v["view_camera"].astype(int), v["view_eye_frame"]
     uv, p = v["view_xy"].astype(float), v["view_p"].astype(float)
     k = len(points)
     h = np.array([g.heights.get(n, g.heights["default"]) for n in points])
     M = np.full(uv.shape, np.nan)
+    S = np.zeros(uv.shape)
     for q in np.unique(Q):
         m = np.flatnonzero(Q == q)
         m = m[np.argsort(E[m], kind="stable")]
         W = g.camera_to_maze(q, uv[m].reshape(-1, 2), np.tile(h, len(m))).reshape(len(m), k, 2)
+        S[m] = (g.camera_to_maze(q, uv[m].reshape(-1, 2), np.tile(h + 10., len(m))).reshape(len(m), k, 2) - W) / 10.
         t = clock.cams[q][E[m]][:, None] + (clock.column(q, uv[m][..., 0]) - 299.5) * clock.delay_per_px
         late = time[F[m]][:, None] - t                                       # seconds to move, at most half a frame + the exposure delay
         body = np.nanmean(W, 1)
@@ -115,10 +128,19 @@ def views_in_maze(v, clock, time, g, points):
         vel[both] = (W[after[both]] - W[before[both]]) / (2 * dt)
         vel[only_a] = (W[after[only_a]] - W[only_a]) / dt
         vel[only_b] = (W[only_b] - W[before[only_b]]) / dt
+        # a point that is unsure here or in a neighbouring picture moves with the sure ones
+        pm = p[m]
+        sure = pm.copy()
+        for near in (after, before):
+            sure = np.where(near[:, None] >= 0, np.minimum(sure, pm[near]), sure)
+        ok = (sure > .7) & np.isfinite(vel).all(2)
+        weight = np.where(ok, sure, 0.)[..., None]
+        mean = (np.nan_to_num(vel) * weight).sum(1) / np.maximum(weight.sum(1), 1e-9)
+        vel = np.where(ok[..., None], vel, mean[:, None])
         fast = np.linalg.norm(vel, axis=2) > MAX_SPEED
         vel[fast] = 0
         M[m] = W + vel * late[..., None]
-    return M, p
+    return M, p, S
 
 
 def believable(M, p, points):
@@ -144,7 +166,9 @@ def fuse(v, clock, time, geometry=None, say=print):
     k, n = len(points), len(time)
     F, Q = v["view_frame"], v["view_camera"].astype(int)
     conf, held = v["view_conf"].astype(float), v["view_held"].astype(float)
-    M, p = views_in_maze(v, clock, time, g, points)
+    M, p, S = views_in_maze(v, clock, time, g, points)
+    p = np.where(np.isfinite(M).all(2) & np.isfinite(S).all(2), p, 0.)      # a point far outside the picture has no place
+    S = np.nan_to_num(S)
     good = believable(M, p, points)
     centre = np.nanmean(M[:, [ix["neck"], ix["midbody"], ix["tailbase"]]], 1)
     away = np.zeros(len(M))
@@ -155,12 +179,12 @@ def fuse(v, clock, time, geometry=None, say=print):
     # one number per view: certain, seen from above, looks like a rat, on the path
     mean_p = p.mean(1)
     score = conf * (.35 + mean_p) * (.3 + good) / (1 + (away / 110) ** 2) * np.where(path < 9, 1., .4)
-    usable = (mean_p > .25) & (good > .5) & (path < g.path_width / 2 + 9)
+    usable = (mean_p > .25) & (good > .5) & (path < g.path_width / 2 + 14)
 
     out = Fused(points, np.asarray(time, float), np.full((n, k, 2), np.nan), np.zeros((n, k)), np.full((n, 2), np.nan),
                 np.zeros(n, np.int8), np.full((n, 2), np.nan), np.full(n, np.nan), np.zeros(n, np.int8), np.zeros(n),
                 np.zeros(n, np.int8), np.zeros(n, np.int16), np.full(n, np.nan), np.zeros(n, bool), np.zeros(n, bool),
-                np.full(n, np.nan), np.full(n, -1))
+                np.full(n, np.nan), np.full(n, np.nan), np.full(n, -1))
     order = np.lexsort((-score, F))
     order = order[usable[order]]
     starts = np.flatnonzero(np.r_[True, np.diff(F[order]) != 0]) if len(order) else np.zeros(0, int)
@@ -210,55 +234,50 @@ def fuse(v, clock, time, geometry=None, say=print):
             chosen[f] = best[1]
             last_f, last_c = f, centre[best[1][0]]
 
-    # --- which views of that place agree?
-    axis = lambda j: M[j, ix["neck"]] - M[j, ix["tailbase"]]
-    before = None                                           # body axis of the last frame
-    before_f = -10 ** 9
+    # --- which views of that place agree? Every point may have its own height
     table = info.get("error_at_certainty") or ERROR_AT_CERTAINTY
     err = np.interp(p, *table)
-    used = {}
+    h0 = np.array([g.heights.get(q, g.heights["default"]) for q in points])
+    sd = np.array([HEIGHT_SD.get(q, 4.) for q in points])
+    var = err ** 2 + (.004 * away[:, None]) ** 2
+    agree = _agreement(chosen, Q, M, S, err, var, h0, sd, points)
+    used, last = {}, {}                                     # last: per camera the frame and place of neck and tail base
+    ends = M[:, [ix["neck"], ix["tailbase"]]]
     for f in sorted(chosen):
         gr = np.array(chosen[f])
         out.found[f] = True
         out.conf[f] = conf[gr].max()
-        w_held = (score[gr] * held[gr]).sum() / score[gr].sum()
-        out.held[f] = w_held > HELD
-        if len(gr) > 1:                                     # one camera took the tail for the head?
-            A = np.array([axis(j) for j in gr])
-            A /= np.linalg.norm(A, axis=1)[:, None] + 1e-9
-            side = A @ A[0] > -.2
-            if not side.all():
-                s = np.array([score[gr[side]].sum(), score[gr[~side]].sum()])
-                if before is not None and f - before_f < 10:
-                    s *= [1.5 if A[side].mean(0) @ before > 0 else .67, 1.5 if A[~side].mean(0) @ before > 0 else .67]
-                gr = gr[side] if s[0] >= s[1] else gr[~side]
-            sure = err[gr, ix["neck"]] <= SURE_CM
-            nk = M[gr, ix["neck"]]
-            d = np.hypot(*(nk - nk[np.argmax(sure)]).T)     # from the best sure view (from the best one if none is sure)
-            if sure.sum() > 1:
-                out.apart[f] = d[sure].max()
-            gr = gr[d <= SPLIT_CM]
+        out.held[f] = (score[gr] * held[gr]).sum() / score[gr].sum() > HELD
+        last = {q: x for q, x in last.items() if f - x[0] < 10}
+        gr = _best_team(gr, score, Q, agree, ends, last)
         used[f] = gr
-        a = axis(gr[0])
-        if np.isfinite(a).all() and mean_p[gr[0]] > .5:
-            before, before_f = a / (np.linalg.norm(a) + 1e-9), f
+        last.update({Q[j]: (f, ends[j]) for j in gr})
 
     # --- merge them; a camera that comes in or drops out does so within RAMP frames
     ramp = _ramps(used, F, Q, err)
-    for f, gr in used.items():
-        var = err[gr] ** 2 + (.010 * away[gr][:, None]) ** 2     # height of the back is not exact: worse far from the camera
-        w = np.where(p[gr] >= MIN_P, ramp[gr][:, None], 0) / var
+    var = err ** 2 + (.004 * away[:, None]) ** 2
+    frames = np.array(sorted(used), int)
+    up, up_sd = _heights(frames, used, out.time, M, S, np.where(p >= MIN_P, 1 / var, 0), h0, sd)
+    for i, f in enumerate(frames):
+        gr = used[f]
+        here = M[gr] + up[i][None, :, None] * S[gr]          # where each camera sees the points, at their height
+        w = np.where(p[gr] >= MIN_P, ramp[gr][:, None], 0) / var[gr]
         s = w.sum(0)
         with np.errstate(invalid="ignore", divide="ignore"):
-            out.xy[f] = (np.nan_to_num(M[gr]) * w[..., None]).sum(0) / s[:, None]
+            out.xy[f] = (np.nan_to_num(here) * w[..., None]).sum(0) / s[:, None]
         out.p[f] = p[gr].max(0)
-        out.n_cams[f] = len(set(Q[gr]))
+        out.n_cams[f] = len(gr)
         out.cams[f] = np.bitwise_or.reduce(1 << (Q[gr] - 1))
         out.best_view[f] = gr[0]
-    for a, b in _runs(~out.held):                            # a moment free between two moments in the hand
-        if a > 0 and b < n and out.time[b] - out.time[a - 1] <= HELD_GAP_S:
-            out.held[a:b] = True
-    _clean(out, ix)
+        if len(gr) > 1:
+            k_ = ix["neck"]
+            sure = here[err[gr, k_] <= SURE_CM][:, k_]
+            if len(sure) > 1:
+                out.apart[f] = np.linalg.norm(sure[:, None] - sure[None], axis=2).max()
+            if up_sd[i, k_] < 2.5:
+                out.neck_height[f] = h0[k_] + up[i, k_]
+    _between_hands(out)
+    _clean(out, ix, table)
     _head(out, ix, table)
     out.researchers = researchers(v["finds"], g, n, info["detect_every"])
     _still_in_the_hand(out, g)
@@ -268,6 +287,112 @@ def fuse(v, clock, time, geometry=None, say=print):
         say(f"[fusion] rat found in {s.sum()} of {n} frames, in the hand in {(out.held & s).sum()}; neck seen {np.mean(out.neck_from[s] == SEEN):.1%}, "
             f"from other points {np.mean(out.neck_from[s] == FROM_OTHER_POINTS):.1%}; two or more cameras {np.mean(out.n_cams[s] > 1):.0%}")
     return out
+
+
+def _agreement(chosen, Q, M, S, err, var, h0, sd, points):
+    """{(row, row): cm} for all pairs of views at one place: middle distance of the points that both see
+    well, each at the height that fits best (heights far from usual cost something). Head and rear are
+    judged by themselves and the worse one counts: with head and tail exchanged the middle of the body
+    still fits, but the rear does not, because it stays near the floor."""
+    I, J = [], []
+    for gr in chosen.values():
+        for a in range(len(gr)):
+            for b in range(a + 1, len(gr)):
+                if Q[gr[a]] != Q[gr[b]]:
+                    I.append(gr[a])
+                    J.append(gr[b])
+    if not I:
+        return {}
+    I, J = np.array(I), np.array(J)
+    d, ds, both = M[I] - M[J], S[I] - S[J], var[I] + var[J]
+
+    def rest(sd):
+        up = -(d * ds).sum(2) / both / (1 / sd ** 2 + (ds ** 2).sum(2) / both)
+        up = np.clip(up, -h0 + .5, MAX_HEIGHT)
+        return np.linalg.norm(d + up[..., None] * ds, axis=2)
+
+    strict, free = rest(sd), rest(4 * sd)
+    sure = (np.maximum(err[I], err[J]) <= 3.) & np.isfinite(strict)
+
+    def middle(x, part):
+        c = [points.index(q) for q in part]
+        n = sure[:, c].sum(1)
+        x = np.sort(np.where(sure[:, c], x[:, c], np.inf), 1)[np.arange(len(I)), np.maximum(n - 1, 0) // 2]
+        return np.where(n >= 2, x, 0.), n >= 2
+
+    rear, seen = middle(strict, ("lefthip", "righthip", "lowerback", "tailbase"))
+    head = ("snout", "leftear", "rightear", "midbrain", "neck")
+    # a rat may stand up as high as it likes when its rear is where it belongs
+    front = np.where(seen & (rear <= AGREE_CM), middle(free, head)[0], middle(strict, head)[0])
+    worst = np.maximum(front, rear)
+    worst[sure.sum(1) < 4] = np.nan
+    return {(int(a), int(b)): float(x) for a, b, x in zip(I, J, worst)}
+
+
+def _best_team(gr, score, Q, agree, ends, last):
+    """The views that show the same rat in the same way: one per camera, all agreeing with each other.
+    A view with head and tail exchanged, or of the mirror image, agrees with nobody. Where the
+    cameras stand one against one, the view that goes on from the last frames has the advantage
+    (`ends`: neck and tail base of every view; `last`: where they were, per camera)."""
+    if len(gr) == 1:
+        return gr
+
+    def fits(a, b):
+        x = agree.get((a, b), agree.get((b, a)))
+        return x is not None and x <= AGREE_CM           # NaN: too few sure points in common, no help
+
+    def goes_on(j):                                       # turned round, neck and tail base are more than 10 cm off
+        was = [last[Q[j]]] if Q[j] in last else list(last.values())
+        limit = 9 if Q[j] in last else 12                 # another camera sees a rat that stands up elsewhere
+        return min(np.linalg.norm(ends[j] - x[1], axis=1).max() for x in was) < limit
+
+    worth = score[gr].astype(float)
+    if last:
+        worth = worth * [2. if goes_on(j) else .6 for j in gr]
+    best, best_w = None, -1.
+    order = np.argsort(-worth)
+    for i in order:
+        team, w = [gr[i]], worth[i]
+        for j in order:
+            if Q[gr[j]] not in Q[team] and all(fits(int(gr[j]), int(t)) for t in team):
+                team.append(gr[j])
+                w += worth[j]
+        if w > best_w:
+            best, best_w = team, w
+    team = np.array(best)
+    return team[np.argsort(-score[team], kind="stable")]
+
+
+def _heights(frames, used, time, M, S, w, h0, sd):
+    """Height of every point above its usual one, per frame, and how sure it is (cm). Measured
+    where two or more cameras see the point, remembered for about HEIGHT_S where only one does."""
+    n, k = len(frames), M.shape[1]
+    est, info = np.zeros((n, k)), np.zeros((n, k))
+    for i, f in enumerate(frames):
+        gr = used[f]
+        if len(gr) > 1:
+            wi, m, s = w[gr][..., None], np.nan_to_num(M[gr]), S[gr]
+            tot = np.maximum(wi.sum(0), 1e-12)
+            dm, ds = m - (wi * m).sum(0) / tot, s - (wi * s).sum(0) / tot
+            info[i] = (wi * ds ** 2).sum((0, 2))
+            est[i] = -(wi * dm * ds).sum((0, 2))          # information times height
+    t = time[frames]
+    x, P = np.zeros(k), sd ** 2
+    X, V, A = np.zeros((n, k)), np.zeros((n, k)), np.ones(n)
+    for i in range(n):                                    # forwards: the height drifts back to the usual one
+        a = np.exp(-(t[i] - t[i - 1]) / HEIGHT_S) if i else 0.
+        A[i] = a
+        x, P = a * x, a * a * P + sd ** 2 * (1 - a * a)
+        gain = 1 / (1 / P + info[i])
+        x, P = gain * (x / P + est[i]), gain
+        X[i], V[i] = x, P
+    for i in range(n - 2, -1, -1):                        # and backwards
+        a = A[i + 1]
+        ahead = a * a * V[i] + sd ** 2 * (1 - a * a)
+        c = V[i] * a / ahead
+        X[i] = X[i] + c * (X[i + 1] - a * X[i])
+        V[i] = V[i] + c * c * (V[i + 1] - ahead)
+    return np.clip(X, -h0 + .5, MAX_HEIGHT), np.sqrt(np.maximum(V, 0))
 
 
 def _ramps(used, F, Q, err):
@@ -299,8 +424,8 @@ def _runs(mask):
     return list(zip(np.flatnonzero(d == 1), np.flatnonzero(d == -1)))
 
 
-def _clean(o, ix):
-    """Frames in which head and tail are exchanged, single jumps, hidden neck, short gaps."""
+def _clean(o, ix, table=ERROR_AT_CERTAINTY):
+    """Frames in which head and tail are exchanged, single jumps, hidden or unsure neck, short gaps."""
     n = len(o.time)
     ne, tb = ix["neck"], ix["tailbase"]
     a = o.xy[:, ne] - o.xy[:, tb]
@@ -320,18 +445,21 @@ def _clean(o, ix):
         wrong[idx] = (np.abs(m) > .5) & ((z * np.conj(m)).real < -.3 * np.abs(m))
     o.xy[wrong] = np.nan
     o.p[wrong] = 0
+    err = np.where(np.isfinite(o.xy).all(2), np.interp(o.p, *table), np.inf)
     for name, target in (("neck", o.neck), ("midbody", o.midback)):
         j = ix[name]
         target[:] = o.xy[:, j]
         src = np.where(np.isfinite(target).all(1), SEEN, NONE).astype(np.int8)
-        for rule in RULES[name]:
-            miss = src == NONE
-            if not miss.any():
-                break
+        off = err[:, j].copy()                              # expected error of what is in `target`
+        for rule in RULES[name]:                            # the point is hidden or unsure, others are better
             e = sum(w * o.xy[:, ix[q]] for q, w in rule.items())
-            m = miss & np.isfinite(e).all(1)
-            target[m] = e[m]
-            src[m] = FROM_OTHER_POINTS
+            e_off = np.sqrt(sum((w * err[:, ix[q]]) ** 2 for q, w in rule.items()) + .16)
+            m = np.isfinite(e).all(1) & ((src == NONE) | ((off > WEAK_CM) & (e_off < off - 1)))
+            target[m], off[m], src[m] = e[m], e_off[m], FROM_OTHER_POINTS
+        weak = (src > 0) & (off > WEAK_CM)
+        for s, e in _runs(weak | (src == NONE)):            # between sure frames: drop it, it is filled below
+            if s > 0 and e < n and o.time[e] - o.time[s - 1] <= FILL_S + 1e-6:
+                target[s:e], src[s:e] = np.nan, NONE
         # a single jump there and back
         i = np.flatnonzero(src > 0)
         if len(i) > 2:
@@ -350,6 +478,13 @@ def _clean(o, ix):
                 src[s:e] = FILLED
         if name == "neck":
             o.neck_from[:] = src
+
+
+def _between_hands(o):
+    """A moment free (or not seen) between two moments in the hand is the hand too."""
+    for a, b in _runs(~o.held):
+        if a > 0 and b < len(o.held) and o.time[b] - o.time[a - 1] <= HELD_GAP_S:
+            o.held[a:b] = True
 
 
 def _still_in_the_hand(o, g):
@@ -371,6 +506,7 @@ def _still_in_the_hand(o, g):
                 near = min(near, np.hypot(max(x1 - px[i, 0], 0, px[i, 0] - x2), max(y1 - px[i, 1], 0, px[i, 1] - y2)))
         if near <= TOUCH_CM * g.px_per_cm:
             o.held[a:b] = True
+    _between_hands(o)
 
 
 def _head(o, ix, table=ERROR_AT_CERTAINTY):
