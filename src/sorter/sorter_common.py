@@ -18,6 +18,12 @@ import numpy as np
 import spikeinterface.full as si
 
 
+# Worker processes for "Fitting PCA" (principal_components). Always 1: with more,
+# SpikeInterface 0.104 starts a NEW process pool for every single unit, 2-3 s each on
+# Windows, for work of a few milliseconds. A recording with 450 clusters then waits
+# 20 minutes in step 7 and again in step u. The numbers are identical with 1.
+PCA_FIT_JOBS = 1
+
 # ──────────────────────────────────────────────────────────────────────────────
 # AUTOMATED QUALITY CHECK — classic tetrode trio (LENIENT thresholds)
 # ──────────────────────────────────────────────────────────────────────────────
@@ -283,7 +289,8 @@ def analyze_and_export(sorting, recording, output_dir, n_jobs=4, file_stem="",
     analyzer.compute("waveforms", ms_before=1.0, ms_after=2.0, **job_kwargs)
     analyzer.compute("templates", **job_kwargs)
     analyzer.compute("noise_levels", **job_kwargs)
-    analyzer.compute("principal_components", n_components=3, mode='by_channel_local', **job_kwargs)
+    analyzer.compute("principal_components", n_components=3, mode='by_channel_local',
+                     **{**job_kwargs, "n_jobs": PCA_FIT_JOBS})
 
     # Compute ONLY the metrics the quality check uses (resolved to this version's
     # request names) — no extras — so the Phy export shows just those columns.
@@ -774,7 +781,7 @@ def recompute_curated_metrics(phy_folder, n_jobs=4, refresh_auto_labels=True):
     # PCA is only needed for the isolation metrics (l_ratio / isolation_distance).
     try:
         analyzer.compute("principal_components", n_components=3,
-                         mode="by_channel_local", **job_kwargs)
+                         mode="by_channel_local", **{**job_kwargs, "n_jobs": PCA_FIT_JOBS})
     except Exception as e:
         print(f"[recompute] principal_components failed ({e}); isolation metrics skipped.")
 
