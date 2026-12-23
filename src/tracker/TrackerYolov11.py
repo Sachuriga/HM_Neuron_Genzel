@@ -718,8 +718,8 @@ class Tracker:
     def find_start(self, center_rat):
         # Separate cameras: all put-downs of the session are known. The rat can walk past the
         # next start node by itself after a trial; the trial begins when it is put down for it.
-        if self.putdown_ms is not None and self.counter < len(self.putdown_ms) \
-                and self.frame_time < self.putdown_ms[self.counter] - 500:
+        put_down_known = self.putdown_ms is not None and self.counter < len(self.putdown_ms)
+        if put_down_known and self.frame_time < self.putdown_ms[self.counter] - 500:
             return
 
         # Time-locked special trial: its start_node won't trigger before
@@ -734,7 +734,8 @@ class Tracker:
         # elapsed since the previous trial's start. This is enforced here so
         # the lockout still applies even when `check_special_schedule` armed
         # start_trial directly (bypassing the TrigA/TrigB researcher block).
-        if self.counter > 0 and (self.counter - 1) < len(self.trial_types):
+        # Not when the rat is known to be put down for this trial now.
+        if not put_down_known and self.counter > 0 and (self.counter - 1) < len(self.trial_types):
             prev_type = int(self.trial_types[self.counter - 1])
             if prev_type in (4, 5, 6):
                 time_since_prev_start = self.frame_time - getattr(self, 'last_trial_start_time_ms', -1e9)
@@ -1081,6 +1082,15 @@ class Tracker:
                     self.start_trial = True
                     self.check = False
 
+        # Separate cameras: the rat is put down for the next trial, so this one is over (taken out
+        # before the ten minutes of a new goal trial were full).
+        if self.putdown_ms is not None and self.record_detections and self.counter + 1 < len(self.putdown_ms) \
+                and self.frame_time >= self.putdown_ms[self.counter + 1]:
+            reason = "NGL, next put-down" if self.NGL and self.reached else "next put-down"
+            self.normal_trial = self.NGL = self.probe = self.reached = self.probe_researcher_signalled = False
+            if self.end_trial(reason=reason) is not False and not self.end_session:
+                self.start_trial, self.check = True, False      # no waiting for the ten minutes: the rat is there
+
         # --- RAT DETECTION + TRIAL LOGIC ---
         if active_rat_pos:
             if self.start_trial:
@@ -1327,7 +1337,7 @@ class Tracker:
         #   (b) rat's real position right now is within goal_node_radius of goal
         # (b) catches cases where the researcher-proximity check fires before
         # the goal-reached check (researcher walks in to pick rat up at goal).
-        SUCCESS_REASONS = ("normal reached goal", "probe complete", "NGL 10min timeout")
+        SUCCESS_REASONS = ("normal reached goal", "probe complete", "NGL 10min timeout", "NGL, next put-down")
         rat_reached_goal = reason in SUCCESS_REASONS
         dist_to_goal_at_end = None
         if self.goal_location is not None and self.pos_centroid is not None:

@@ -353,6 +353,24 @@ def test_ten_minutes_end_also_when_the_rat_was_just_picked_up(tmp_path):
     assert b[2] == "normal reached goal" and abs(b[0] - t2) < .5
 
 
+def test_a_trial_is_over_when_the_rat_is_put_down_for_the_next_one(tmp_path, monkeypatch):
+    """Rat5, 20 July 2026, trial 14: taken out 34 s before the ten minutes were over and put down
+    for trial 15 before they were full."""
+    monkeypatch.setenv("TRIAL_ORDER_CHECK", "1")
+    w = World().stay(5, "205", person="205")
+    t1 = w.put("205")
+    w.walk(way("205", GOAL)).stay(4, GOAL)
+    w.run_for(t1 + 560 - w.t, way(GOAL, "205"))
+    w.stay(20)
+    t2 = w.put("417")
+    w.walk(way("417", GOAL)).stay(4, GOAL)
+    t = track(w, metafile(tmp_path / "ip", ["205", "417"], [GOAL] * 2, [4, 1]), tmp_path / "op", "cameras")
+    a, b = trials(summary(t, tmp_path / "op"))
+    assert t2 < t1 + 600
+    assert a[2] == "NGL, next put-down" and abs(a[1] - t2) < .5
+    assert b[2] == "normal reached goal" and abs(b[0] - t2) < .5
+
+
 def test_ten_minutes_without_the_goal_ends_when_the_rat_is_taken(tmp_path):
     w = World().stay(5, "205", person="205")
     t0 = w.put("205")
