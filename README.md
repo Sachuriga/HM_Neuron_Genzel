@@ -435,6 +435,10 @@ Everything in `hm_tracker_paths.txt` is exported as env; these can also be set d
 | `NVENC_SLOT_TIMEOUT` | 1800 | gpuslot: wait for a GPU slot before CPU fallback |
 | `NVENC_SLOT_DIR` | `<tmp>/hm_tracker_gpu_slots` | gpuslot: slot/cache dir |
 | `ONNX_WEIGHTS_PATH` | — | step 4: YOLO weights |
+| `TRACK_MODE` | stitched | step 4: `cameras` = on the 12 eye videos |
+| `RAT_OUTLINE_PATH` | — | step 4, cameras: outline detector (.pt) |
+| `KEYPOINT_MODEL_PATH` | — | step 4, cameras: folder with `keypoints.json` |
+| `KEYPOINT_MODELS` | 1 | step 4, cameras: how many of its networks vote |
 | `TRODES_EXPORT_CMD` | — | step 1 binary |
 | `DLC_CONFIG_PATH` | — (inference skipped) | step d part 2 |
 | `DLC_SHUFFLE` | 2 | step d part 2 |
@@ -548,6 +552,24 @@ After tracking, `src/tracker/trial_order.py` compares the whole session with `Re
 | `TRIAL_ORDER_FIX` | 0 | 1 = when the match is clear (another order, wrong node), the session is tracked again with the corrected plan, from the detections just made (no second detection run). `RecordingMeta.xlsx` in the **op** folder then lists the trials as they were run, with the columns `planned_row`, `planned_start_node` and `start_node_used_because`; the one in the ip folder is never changed. Not done when the metafile has Special_Trials or Unnormal_Intervals, which name trials by number |
 
 On Rat6 20260720 and 20260721 all 50 put-downs are found and nothing else; with the rows of the metafile swapped or shuffled at random the order was right in 798 of 800 tries, and no wrong node was invented.
+
+#### Tracking on the 12 separate cameras (`TRACK_MODE=cameras`)
+
+Instead of the stitched picture, step 4 can look at the 12 eye videos themselves (`--mode cameras`, or `TRACK_MODE=cameras`; default `stitched`). It needs step 2, but neither `stitched.mp4` nor step d.
+
+| Part | What it does |
+|---|---|
+| `camera_clock.py` | Puts every camera on the ephys clock: its own time stamps (`.meta`), then the blue and red LED against the Trodes inputs, for each camera that sees them. The same frame number is 30 ms (start) to 87 ms (end) apart between cameras. The exposure runs over the picture in 29 ms; that is corrected per keypoint. Stops with a message when the cameras do not fit |
+| `maze_geometry.py`, `src/tools/maze_calibration_2026.json` | Camera picture → maze in cm, with the height of the body part above the floor. Nodes are 36.3 cm apart. Each session is compared with reference pictures; a camera that hangs differently (> 6 px) stops the run |
+| `camera_tracker.py` | Outline detector on the cameras, 13 keypoints (`keypoints.py`) in every view of the rat, corrected maze picture |
+| `camera_fusion.py` | One rat out of all views. Each camera counts by the measured error of its keypoints (`src/dlc/measure_keypoint_certainty.py`), and hands over smoothly. **Position = neck**; **head direction** from snout, ears and midbrain, with its expected error |
+| `camera_mode.py` | Gives the tracker rat, researchers and nodes. **The trial rules are the same code in both modes** (`tests/test_trial_rules.py`) |
+
+A clearly wrong start node or another order is corrected in this mode (`TRIAL_ORDER_FIX` is 1 unless set). Everything seen in the videos is kept (`*_camera_views.npz`), so running step 4 again only repeats the trials (minutes); `--again` looks at the videos again. Another keypoint model (`KEYPOINT_MODEL_PATH`) is run on the kept cut-outs (`*_rat_views.mp4`).
+
+More files in op: `*_Tracking_cm.csv` (all frames, real centimetres: neck, mid back, head direction, every keypoint with its certainty), `*_tracking_geometry.json` (scale and node positions, read by plots, NWB views and decoding), `*_Coordinates_Full_with_frames.csv` (as step d makes it). New columns in `*_Coordinates_Full.csv`: `Rat_Measured` (0 = `Rat_X/Y` is a node or the last place before), `MidBack_X/Y`, `Head_Direction_deg` (0 = right, 90 = up on the maze map, counter-clockwise), `Head_Error_deg`, `Rat_Certainty`, `Neck_From` (1 seen, 2 from other points, 3 filled gap up to 0.3 s), `Cameras_Used`, `Cameras_Apart_cm`, `Rat_In_Hand`. The NWB gets `Head_Direction` (radians). Lengths and speeds in the `.txt` use the real distances; the stitched mode counts 0.30 m per corridor.
+
+A new keypoint model: `src/dlc/export_keypoint_model.py` (in the DeepLabCut environment), then `measure_keypoint_certainty.py`.
 
 ### Step 5 — Trial Plotting
 

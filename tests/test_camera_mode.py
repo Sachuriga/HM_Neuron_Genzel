@@ -201,6 +201,51 @@ def test_a_find_off_the_path_is_not_the_rat(g, run):
     assert not o.found.any()
 
 
+def test_an_unsure_camera_does_not_pull_the_position(g, run):
+    """Camera 4 is 4 cm off, but says itself that it is not sure."""
+    clock, time, path = run
+    v = _views(g, clock, lambda t: path(1), lambda t: 0., (3, 4), time)
+    m = v["view_camera"] == 4
+    v["view_xy"][m] += [0, 10.5]
+    v["view_p"][m] = .3
+    o = CF.fuse(v, clock, time, g, say=None)
+    assert np.nanmax(np.linalg.norm(o.neck - path(1), axis=1)) < .15
+    assert np.isnan(o.apart).all()                                        # an unsure view says nothing about the agreement
+
+
+def test_the_hand_over_between_cameras_is_smooth(g, run):
+    """Both cameras are sure, but 2 cm apart: no jump when one of them stops or starts."""
+    clock, time, path = run
+    drop = {(4, i) for i in range(0, 30)} | {(3, i) for i in range(60, 90)}
+    v = _views(g, clock, lambda t: path(1), lambda t: 0., (3, 4), time, drop=drop)
+    v["view_xy"][v["view_camera"] == 4] += [0, 5.3]
+    o = CF.fuse(v, clock, time, g, say=None)
+    y = o.neck[:, 1] - path(1)[1]
+    assert abs(y[20]) < .1 and 1.6 < y[80] < 2.4 and np.nanmedian(o.apart[30:60]) == pytest.approx(y[80], abs=.1)
+    assert np.nanmax(np.abs(np.diff(y))) < .45
+
+
+def test_expected_error_of_the_head_direction(g, run):
+    clock, time, path = run
+    err = {}
+    for p in (.95, .8, .7, .5):
+        v = _views(g, clock, lambda t: path(1), lambda t: 0., (3,), time)
+        v["view_p"][:, :4] = p
+        o = CF.fuse(v, clock, time, g, say=None)
+        err[p] = np.nanmedian(o.head_err)
+        assert np.isfinite(o.head_deg).all() == (p > .6) and np.isfinite(o.neck).all()
+    assert err[.95] < 10 < err[.8] < err[.7] < CF.HEAD_MAX_ERROR and np.isnan(err[.5])
+
+
+def test_a_model_can_bring_its_own_table(g, run):
+    clock, time, path = run
+    v = _views(g, clock, lambda t: path(1), lambda t: 0., (3,), time)
+    a = CF.fuse(v, clock, time, g, say=None)
+    v["info"] = json.dumps({**json.loads(v["info"]), "error_at_certainty": [[0, 1], [3., 3.]]})
+    b = CF.fuse(v, clock, time, g, say=None)
+    assert np.nanmedian(b.head_err) > 2 * np.nanmedian(a.head_err)
+
+
 def test_researcher_over_two_cameras_is_one(g):
     maps = g.mosaic_maps()
     x0, y0, _, _, m = maps[4]                                          # around the border between cameras 3 and 4
