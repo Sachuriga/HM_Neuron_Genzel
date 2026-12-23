@@ -2169,7 +2169,7 @@ if __name__ == "__main__":
         print(model_path)
         
         import camera_mode
-        track_mode = args.mode or camera_mode.mode()
+        track_mode = args.mode or camera_mode.mode(in_p)
         if track_mode == 'stitched' and not model_path:
             parser.error("--onnx_weight is needed in the stitched mode")
 

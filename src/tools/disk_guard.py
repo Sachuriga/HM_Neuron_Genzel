@@ -163,7 +163,8 @@ def worker_job_need(ip, op, steps, exports_raw=False):
     if "4" in steps:
         # the tracker's own video of the whole session; with TRACK_MODE=cameras also
         # the corrected maze picture it is drawn on and the cut-outs of the rat
-        on_cameras = os.environ.get("TRACK_MODE", "").strip().lower() == "cameras"
+        on_cameras = (os.environ.get("TRACK_MODE", "").strip().lower() or
+                      ("cameras" if len(list(Path(ip).glob("eye??_*.mp4"))) >= 12 else "stitched")) == "cameras"
         into_op += (2.0 if on_cameras else 1.0) * videos
     if "8" in steps:
         # LFP at 1500 of 30000 Hz is 5 % of the .rec. It exists twice for a while

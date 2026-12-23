@@ -63,12 +63,13 @@ def starts(t):
                 frames.append((i, i / fps, rat, people, True))
             c.putdowns = putdowns.find_putdowns(frames, t.nodes_dict, fps)
         n = int(t.num_trials)
-        if len(c.putdowns) != n:
-            return None
         goals = [t.nodes_dict.get(str(g)) for g in t.goal_nodes[:n]]
-        m = putdowns.match_session(c.putdowns, [t.nodes_dict[str(s)] for s in t.start_nodes[:n]],
-                                   goals + [None] * (n - len(goals)))
-        return [1000. * p.time for p in c.putdowns] if m.kind in ("as planned", "wrong node") else None
+        plan = [t.nodes_dict[str(s)] for s in t.start_nodes[:n]], goals + [None] * (n - len(goals))
+        put, _ = putdowns.without_surplus(c.putdowns, *plan)
+        if len(put) != n:
+            return None
+        m = putdowns.match_session(put, *plan)
+        return [1000. * p.time for p in put] if m.kind in ("as planned", "wrong node") else None
     except Exception as e:
         print(f"[TRIAL ORDER] put-downs could not be found before the trials: {type(e).__name__}: {e}")
         return None
@@ -99,7 +100,9 @@ def _check(t):
     starts, goals = [str(x) for x in t.start_nodes[:n]], [str(x) for x in t.goal_nodes[:n]]
     pd_ = putdowns.find_putdowns(t.detections.frames(), t.nodes_dict, t.vid_fps or 30)
     goal_xy = [t.nodes_dict.get(g) for g in goals] + [None] * (len(starts) - len(goals))
+    pd_, surplus = putdowns.without_surplus(pd_, [t.nodes_dict[s] for s in starts], goal_xy)
     m = putdowns.match_session(pd_, [t.nodes_dict[s] for s in starts], goal_xy)
+    m.notes += [f"left out: put-down at {int(p.time // 60)}:{p.time % 60:04.1f} near {p.node}, the others fit every trial" for p in surplus]
     tracked = len(t.trial_times)
     lines = ["TRIAL ORDER CHECK" + (" (after tracking with the corrected plan)" if again else "")]
     lines += putdowns.report(m, pd_, starts, goals, t.nodes_dict)

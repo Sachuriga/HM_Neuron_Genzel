@@ -465,6 +465,30 @@ def create_head_direction_obj(name, df, rate=30.0):
         **time_axis_arguments(df, rate),
     ))
 # ---------------------------------------------------------------------------
+KEYPOINTS_NAMES = ("DLC_Keypoints", "DLC_Keypoints_Certainty", "Head_Direction_Error")
+
+def create_keypoint_objs(op_dir):
+    """TRACK_MODE = cameras: every body point at its real place in the maze (cm), its certainty and the
+    expected error of the head direction, from *_Tracking_cm.csv. Empty list without that file."""
+    files = sorted(Path(op_dir).glob("*_Tracking_cm.csv"))
+    if not files:
+        return []
+    t = pd.read_csv(files[0])
+    points = [c[:-2] for c in t.columns if c.endswith("_p")]
+    place = lambda q: "neck_seen" if q == "neck" else q       # "neck" itself is the final position
+    seconds = t["Seconds"].to_numpy(float)
+    position = Position(name=KEYPOINTS_NAMES[0])
+    for q in points:
+        position.add_spatial_series(SpatialSeries(
+            name=q, description=f"(x,y) {q} on the maze map, as seen; NaN = not seen",
+            data=t[[f"{place(q)}_x_cm", f"{place(q)}_y_cm"]].to_numpy(np.float32), unit="cm", timestamps=seconds,
+            reference_frame="origin of the maze calibration, x to the right, y DOWN"))
+    return [position,
+            TimeSeries(name=KEYPOINTS_NAMES[1], description="certainty (0 to 1) of the body points, columns: " + ", ".join(points),
+                       data=t[[q + "_p" for q in points]].to_numpy(np.float32), unit="1", timestamps=seconds),
+            TimeSeries(name=KEYPOINTS_NAMES[2], description="expected error of Head_Direction",
+                       data=t["head_error_deg"].to_numpy(np.float32), unit="degrees", timestamps=seconds)]
+# ---------------------------------------------------------------------------
 # creates position object to hold DLC bodypart data in the form of SpatialSeries
 # reads lowercase _x/_y columns; coordinates are head-centered on mid_brain
 def create_dlc_position_obj(pos_name, df, rate=float(30), unit="pixels"):
@@ -970,6 +994,8 @@ if __name__ == '__main__':  # run as a script, not imported
                 replace.append(head_direction_name)
             if split_dlc_labels(df):
                 replace.append(dlc_position_name)
+            if any(Path(op_dir).glob("*_Tracking_cm.csv")):
+                replace += KEYPOINTS_NAMES
             if df_txt is not None:
                 replace.append(table_name)
             dropped = drop_behavior_outputs(output_path, behavior_name, replace)
@@ -998,6 +1024,8 @@ if __name__ == '__main__':  # run as a script, not imported
         head_direction = create_head_direction_obj(head_direction_name, df)
         if head_direction is not None:
             behavior_add(behavior_module, head_direction)
+        for keypoint_obj in create_keypoint_objs(op_dir) if geometry is not None else []:
+            behavior_add(behavior_module, keypoint_obj)
         # create dlc position object (head-centered bodypart coordinates)
         dlc_position_obj = create_dlc_position_obj(dlc_position_name, df, unit="pixels" if geometry is None else "cm")
 

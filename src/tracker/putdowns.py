@@ -134,6 +134,41 @@ def match_session(putdowns, starts, goals):
                  notes + ([f"{off} put-down(s) fit no planned trial"] if off else []))
 
 
+def without_surplus(putdowns, starts, goals):
+    """More put-downs than trials (the researcher led the rat by hand for a while and let it go again):
+    leaves out the surplus ones, but only when every trial then has a put-down of its own and leaving
+    out any other one would fit clearly worse. Returns the put-downs to use and the ones left out."""
+    from dataclasses import replace
+    from itertools import combinations
+    from scipy.optimize import linear_sum_assignment
+    n, m = len(putdowns), len(starts)
+    if not 0 < n - m <= 2:
+        return putdowns, []
+
+    def cost(gone):
+        P = [_dist_row(p, starts) for i, p in enumerate(putdowns) if i not in gone]
+        i, j = linear_sum_assignment([[min(d, 400.) for d in r] for r in P])
+        d = [P[a][b] for a, b in zip(i, j)]
+        return sum(d) if max(d) <= NODE_PX else float("inf")
+
+    ways = sorted((cost(g), g) for g in combinations(range(n), n - m))
+    if ways[0][0] == float("inf") or len(ways) > 1 and ways[1][0] - ways[0][0] < CLEAR_PX:
+        return putdowns, []
+    gone, keep = ways[0][1], []
+    for i, p in enumerate(putdowns):
+        if i not in gone:
+            keep.append(replace(p))
+        elif keep:                                        # the trial before it goes on
+            keep[-1].last_pos = p.last_pos
+    if match_session(keep, starts, goals).kind not in ("as planned", "order"):
+        return putdowns, []
+    return keep, [putdowns[i] for i in gone]
+
+
+def _dist_row(p, starts):
+    return [_dist(p.pos, s) for s in starts]
+
+
 def report(match, putdowns, start_names, goal_names, nodes):
     """Lines for the log, the console and trial_order_check.txt."""
     mmss = lambda s: f"{int(s // 60):02d}:{s % 60:04.1f}"

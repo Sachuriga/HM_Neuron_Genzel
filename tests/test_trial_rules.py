@@ -555,6 +555,22 @@ def test_put_downs_hold_a_trial_back_only_when_they_fit_the_plan(monkeypatch, pu
     assert trial_order.starts(t) == ([1000. * p.time for p in put] if holds else None)
 
 
+def test_a_surplus_put_down_is_left_out_only_when_the_rest_fits():
+    """Rat1, 5 March 2026: led by hand in trial 1, which looked like a put-down on a bridge."""
+    import putdowns as PD
+    P = lambda *n: [PD.Putdown(300 * i, 60. * i, STITCHED[x], x, 20., STITCHED[GOAL]) for i, x in enumerate(n)]
+    plan = lambda *n: ([STITCHED[x] for x in n], [STITCHED[GOAL]] * len(n))
+    use = lambda put, *n: [p.node for p in PD.without_surplus(P(*put), *plan(*n))[0]]
+    assert use(("205", "424", "417", "110"), "205", "110", "417") == ["205", "417", "110"]       # also in another order
+    assert use(("205", "417", "110"), "205", "417", "110") == ["205", "417", "110"]
+    assert len(use(("205", "417", "417", "110"), "205", "417", "110")) == 4                      # both fit equally: not decided
+    near = P("205", "205", "417", "110")                     # the real case: 56 px beside a planned start node
+    near[1].pos = (near[1].pos[0] - 56, near[1].pos[1])
+    kept, gone = PD.without_surplus(near, *plan("205", "417", "110"))
+    assert [p.time for p in kept] == [0., 120., 180.] and [p.time for p in gone] == [60.]
+    assert len(use(("205", "424", "205", "110"), "205", "110", "417")) == 4                      # the rest does not fit
+
+
 def test_a_right_metafile_is_not_changed(tmp_path, monkeypatch):
     w = as_run(PLAN)
     t, r, report = corrected(w, tmp_path, PLAN, monkeypatch)

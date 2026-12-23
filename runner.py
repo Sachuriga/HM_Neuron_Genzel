@@ -553,7 +553,9 @@ def run_worker(ip, op, steps, out):
 
     # --- STEP 4: tracker ---
     # TRACK_MODE=cameras works on the 12 eye videos and needs no stitched.mp4.
-    on_cameras = _str_env("TRACK_MODE", default="stitched").lower() == "cameras"
+    # It is the normal way; without the 12 videos (or with TRACK_MODE=stitched) the stitched picture is used.
+    on_cameras = _str_env("TRACK_MODE", default="cameras" if len(list(ip.glob("eye??_*.mp4"))) >= 12
+                          else "stitched").lower() == "cameras"
     if "4" in steps and (on_cameras or (ip / "stitched.mp4").exists()):
         log(out, "[STEP 4] Running Tracker" + (" on the 12 separate cameras..." if on_cameras else "..."))
         failed = run([PYTHON, "-u", "./src/tracker/TrackerYolov11.py", "--input_folder", ip,
