@@ -85,6 +85,7 @@ class Fused:
     held: np.ndarray                              # True: a rat, but in the hand of a researcher
     found: np.ndarray                             # True: a rat was found at all (also when held)
     neck_height: np.ndarray = None                # cm above the floor, NaN = only one camera sees the rat
+    z: np.ndarray = None                          # (n, 13) height of every point (cm): measured, remembered or the usual one
     head_err: np.ndarray = None                   # expected error of the head direction (degrees; two of three frames are better)
     best_view: np.ndarray = None                  # row of the best camera view in the table of camera_tracker, -1 = none
     researchers: list = field(default_factory=list)      # per frame: [(x1, y1, x2, y2)] in the tracking picture
@@ -184,7 +185,7 @@ def fuse(v, clock, time, geometry=None, say=print):
     out = Fused(points, np.asarray(time, float), np.full((n, k, 2), np.nan), np.zeros((n, k)), np.full((n, 2), np.nan),
                 np.zeros(n, np.int8), np.full((n, 2), np.nan), np.full(n, np.nan), np.zeros(n, np.int8), np.zeros(n),
                 np.zeros(n, np.int8), np.zeros(n, np.int16), np.full(n, np.nan), np.zeros(n, bool), np.zeros(n, bool),
-                np.full(n, np.nan), np.full(n, np.nan), np.full(n, -1))
+                np.full(n, np.nan), None, np.full(n, np.nan), np.full(n, -1))
     order = np.lexsort((-score, F))
     order = order[usable[order]]
     starts = np.flatnonzero(np.r_[True, np.diff(F[order]) != 0]) if len(order) else np.zeros(0, int)
@@ -257,6 +258,7 @@ def fuse(v, clock, time, geometry=None, say=print):
     ramp = _ramps(used, F, Q, err)
     var = err ** 2 + (.004 * away[:, None]) ** 2
     frames = np.array(sorted(used), int)
+    out.z = np.tile(h0.astype(np.float32), (n, 1))
     up, up_sd = _heights(frames, used, out.time, M, S, np.where(p >= MIN_P, 1 / var, 0), h0, sd)
     for i, f in enumerate(frames):
         gr = used[f]
@@ -265,6 +267,7 @@ def fuse(v, clock, time, geometry=None, say=print):
         s = w.sum(0)
         with np.errstate(invalid="ignore", divide="ignore"):
             out.xy[f] = (np.nan_to_num(here) * w[..., None]).sum(0) / s[:, None]
+        out.z[f] = h0 + up[i]
         out.p[f] = p[gr].max(0)
         out.n_cams[f] = len(gr)
         out.cams[f] = np.bitwise_or.reduce(1 << (Q[gr] - 1))

@@ -317,7 +317,7 @@ class CameraSource:
         z = side / w.shape[0]
         w = cv2.resize(w, (side, side), interpolation=cv2.INTER_CUBIC)
         q = int(self.view_camera[k])
-        h = np.array([self.g.heights.get(n, self.g.heights["default"]) for n in f.points])
+        h = f.z[i] if f.z is not None else np.array([self.g.heights.get(n, self.g.heights["default"]) for n in f.points])
         uv = (self.g.maze_to_camera(q, f.xy[i], h) - self.corner[k] + .5) * z
         for j, (u, v) in enumerate(uv):
             if np.isfinite(u) and np.isfinite(v):
@@ -325,16 +325,18 @@ class CameraSource:
         a = np.radians(f.head_deg[i])
         if np.isfinite(a) and np.isfinite(f.neck[i]).all():
             two = f.neck[i] + np.array([[0, 0], [np.cos(a), -np.sin(a)]]) * [[1.], [11.]]
-            n, e = (self.g.maze_to_camera(q, two, self.g.heights["neck"]) - self.corner[k] + .5) * z
+            n, e = (self.g.maze_to_camera(q, two, h[f.points.index("neck")]) - self.corner[k] + .5) * z
             if np.isfinite([*n, *e]).all():
                 cv2.arrowedLine(w, (int(n[0]), int(n[1])), (int(e[0]), int(e[1])), (0, 0, 255), 2, cv2.LINE_AA, 0, .25)
                 cv2.circle(w, (int(n[0]), int(n[1])), 4, (0, 255, 0), -1, cv2.LINE_AA)
         cv2.rectangle(w, (0, 0), (side - 1, side - 1), (200, 200, 200), 1)
         head = f"head {f.head_deg[i]:.0f} deg" if np.isfinite(f.head_deg[i]) else "head ?"
-        if f.neck_height[i] > STANDS_UP_CM:                   # NaN compares False
-            head += f"  up {f.neck_height[i]:.0f} cm"
         cv2.putText(w, f"cam {q}  {head}", (6, 15), FONT, .95, (0, 0, 0), 3, cv2.LINE_AA)
         cv2.putText(w, f"cam {q}  {head}", (6, 15), FONT, .95, (255, 255, 255), 1, cv2.LINE_AA)
+        if f.neck_height[i] > STANDS_UP_CM:                   # NaN compares False
+            up = f"stands up, neck {f.neck_height[i]:.0f} cm"
+            cv2.putText(w, up, (6, side - 8), FONT, .95, (0, 0, 0), 3, cv2.LINE_AA)
+            cv2.putText(w, up, (6, side - 8), FONT, .95, (80, 230, 255), 1, cv2.LINE_AA)
         x, y = corner
         frame[y:y + side, x:x + side] = w
 
