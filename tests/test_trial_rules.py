@@ -673,3 +673,35 @@ def test_researcher_comes_back_into_view_beside_the_rat(tmp_path):
     (s, e, why), second = trials(r)
     assert s == t0 and e == pytest.approx(back, abs=.1) and why == "researcher near rat 150px"
     assert second[2] == "normal reached goal"
+
+
+@pytest.mark.parametrize("takes_it", [False, True])
+def test_researcher_walks_past_the_rat(tmp_path, takes_it):
+    """Rat1 20260401 trial 8: the researcher put the rat down and walked past it on the way out. The trial
+    goes on to the goal; when he takes the rat there, it ends as before."""
+    w = World().stay(5, "205", person="205")
+    t0 = w.put("205")
+    w.stay(4, "205")
+    b = np.array(xy("205"))
+    near_ = None
+    for k in range(round(3 * FPS)):                                       # from 400 px left to 400 px right, 100 px below
+        x = -400 + 800 * k / (3 * FPS)
+        if near_ is None and np.hypot(x, 100) <= 150:
+            near_ = w.t
+        w._add(b, b + [x, 100])
+        if takes_it and x >= 0:
+            break
+    if takes_it:
+        w.carry("205", "417", 15.)
+    else:
+        w.walk(way("205", GOAL)).stay(5, GOAL)
+        w.carry(GOAL, "417")
+    w.put("417")
+    w.walk(way("417", GOAL)).stay(5, GOAL)
+    x = metafile(tmp_path / "ip", ("205", "417"), [GOAL] * 2, [1, 1])
+    first_, second = trials(summary(track(w, x, tmp_path / "op", "cameras"), tmp_path / "op"))
+    assert first_[0] == t0 and second[2] == "normal reached goal"
+    if takes_it:
+        assert first_[2] == "researcher near rat 150px" and first_[1] == pytest.approx(near_, abs=.1)
+    else:
+        assert first_[2] == "normal reached goal" and first_[1] == first(w, GOAL, 25, t0)

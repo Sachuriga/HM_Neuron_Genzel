@@ -44,6 +44,7 @@ import cv2
 # polygon off the maze.
 DISPLAY_SIZE = (1176, 712)      # (width, height)
 NO_RESEARCHER_ARM_MS = 3000     # nobody in view for this long: the researcher has left the rat
+PASS_BY_S, ALONE_S = 5., 3.     # a researcher near the rat only walks past: within 5 s he is away again and the rat on its own for 3 s
 from ultralytics import YOLO 
 import os
 import re
@@ -1006,6 +1007,27 @@ class Tracker:
         self.Rat, self.all_researchers, found, _ = self.cameras.look(i)
         return True, [], found
 
+    def _walks_past(self):
+        """The researcher near the rat does not take it: soon nobody is within 150px for a while, and until
+        then the rat is seen on the maze without a break and never in the hand. Only with the separate cameras,
+        where the whole session is known."""
+        if self.cameras is None:
+            return False
+        i = int(self.cap.get(cv2.CAP_PROP_POS_FRAMES)) - 1
+        fps, alone, unseen = self.vid_fps, 0, 0
+        for k in range(i, i + round((PASS_BY_S + ALONE_S) * fps)):
+            rat, people, _, _ = self.cameras.look(k)
+            if rat is None:                 # in the hand, hidden, or the end of the session
+                unseen += 1
+                if unseen > .2 * fps:
+                    return False
+                continue
+            unseen = 0
+            alone = 0 if any(points_dist(p, rat) <= 150 for p in people) else alone + 1
+            if alone >= ALONE_S * fps:
+                return True
+        return False
+
     def cnn(self, frame):
         self.Researcher = None
         has_motion, current_boxes, detected_rat_body_this_frame = (
@@ -1274,7 +1296,7 @@ class Tracker:
                 # the rat (common on schedule-forced trials) must not end it.
                 if _res_rat_dist > 150:
                     self.researcher_rat_end_armed = True
-                if _res_rat_dist <= 150 and self.researcher_rat_end_armed:
+                if _res_rat_dist <= 150 and self.researcher_rat_end_armed and not self._walks_past():
                     print(f'\n\n >>> Trial {self.trial_num} (type {_curr_type}): researcher within 150px of rat ({_res_rat_dist:.0f}px), ending trial')
                     self.normal_trial = False
                     self.NGL = False
