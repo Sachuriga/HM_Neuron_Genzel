@@ -1,5 +1,6 @@
 """clock_qc --auto on a synthetic op folder: a 0.75 % stretched video clock is detected,
 repaired in place across every video-clock file, backed up, and left alone on re-run."""
+import json
 import re
 
 import numpy as np
@@ -105,3 +106,54 @@ def test_healthy_session_is_not_touched(tmp_path):
         STRETCH = old
     assert clock_qc.run(tmp_path, auto=True) == clock_qc.EXIT_OK
     assert not (tmp_path / clock_qc.BACKUP_DIR).exists()
+
+
+def write_led_fit(op, p95=0.012, segment=0.004, match=1.0, failures=()):
+    """The sync_qc.json that step 2 leaves in the op folder."""
+    (op / "sync_qc.json").write_text(json.dumps(dict(
+        method="time-paired", failures=list(failures), accepted=not failures,
+        fit=dict(slope=1.0, n_pairs=4500, match_frac_video=1.0, match_frac_dio=match,
+                 resid_med_abs=p95 / 3, resid_p95_abs=p95,
+                 segment_resid=[[300.0 * k, segment * (-1) ** k] for k in range(6)]))))
+
+
+def stretched(tmp_path, by):
+    global STRETCH
+    old, STRETCH = STRETCH, by
+    try:
+        return make_op(tmp_path)
+    finally:
+        STRETCH = old
+
+
+def test_a_good_led_fit_is_never_overruled(tmp_path):
+    stretched(tmp_path, 0.0005)                                      # this check: about 1.8 s/h
+    write_led_fit(tmp_path)
+    before = (tmp_path / "stitched_framewise_seconds.csv").read_bytes()
+    assert clock_qc.run(tmp_path, auto=True) == clock_qc.EXIT_OK
+    assert not (tmp_path / clock_qc.BACKUP_DIR).exists()
+    assert (tmp_path / "stitched_framewise_seconds.csv").read_bytes() == before
+    report = json.loads((tmp_path / clock_qc.REPORT_DIR / "clock_qc.json").read_text())
+    assert report["assessment"]["status"] == "FAIL" and report["overruled_by_led"]
+    assert report["led_fit"]["good"] and "repair" not in report
+
+
+def test_a_large_difference_with_a_good_led_fit_is_reviewed_not_repaired(tmp_path):
+    make_op(tmp_path)                                                # 27 s/h: gaps, or a wrong pair of files
+    write_led_fit(tmp_path)
+    assert clock_qc.run(tmp_path, auto=True) == clock_qc.EXIT_REVIEW
+    assert not (tmp_path / clock_qc.BACKUP_DIR).exists()
+
+
+def test_a_poor_led_fit_does_not_stop_the_repair(tmp_path):
+    for k, bad in enumerate((dict(p95=0.2), dict(segment=0.3), dict(match=0.6), dict(failures=["few pairs"]))):
+        op = tmp_path / f"op{k}"
+        op.mkdir()
+        write_led_fit(op, **bad)
+        assert not clock_qc.led_fit(op)["good"], bad
+    op = tmp_path / "op9"
+    op.mkdir()
+    stretched(op, 0.0005)
+    write_led_fit(op, segment=0.3)
+    assert clock_qc.run(op, auto=True) == clock_qc.EXIT_REPAIRED
+    assert clock_qc.led_fit(tmp_path) is None                         # older sessions have no sync_qc.json

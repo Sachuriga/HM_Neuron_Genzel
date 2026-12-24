@@ -26,6 +26,11 @@ signals must agree with each other, and the agreeing windows must cover the sess
     FAIL     the clocks disagree (drift > 0.3 s/h and > 3 SE, or a lag > 0.5 s off)
     UNKNOWN  the data cannot tell (too few or patchy windows, signals disagree)
 
+Step 2's own evidence comes first: when nearly every LED blink found its DIO edge and the
+two clocks stay within 50 ms from the first to the last blink (<op>/sync_qc.json), the video
+clock is right to a few ms. This check scatters by 0.1-0.3 s/h, so its FAIL is then a false
+alarm (Rat1_20260326: LED fit 3 ms, check +0.56 s/h) and nothing is re-timed.
+
 Repair, s -> s' (the fit is repeated on the corrected clock until it holds):
 
     s' = s - d*(s - s_anchor)        slope only, anchored at the frame where step 2
@@ -35,7 +40,8 @@ Repair, s -> s' (the fit is repeated on the corrected clock until it holds):
     python src/nwb/clock_qc.py <op>            check; report in <op>/clock_qc/
     python src/nwb/clock_qc.py <op> --auto     on FAIL, re-time the op folder's video-clock
                                                files in place if the repaired clock passes
-                                               (exit 10); else change nothing (exit 3)
+                                               (exit 10); else change nothing (exit 3);
+                                               never when the LED fit proves the clock
     python src/nwb/clock_qc.py <op> --repair   repaired framewise copies only
 """
 from __future__ import annotations
@@ -65,6 +71,10 @@ MIN_AGREE = 8                # agreeing windows behind a verdict (16 min of 2-mi
 MIN_AGREE_SIGNAL = 6         # ... behind using one signal
 N_SEGMENTS = 4               # the line must be confirmed in 3 of 4 quarters of the session
 MAX_AUTO_DRIFT_S_PER_H = 60  # beyond this (1.7 %) the video is suspect, not its clock rate
+LED_MAX_S = 0.05             # step 2's LED fit proves the clock: 95 % of the blinks, and every
+LED_MIN_MATCH = 0.9          # 5-min stretch, within this of their DIO edge; this share paired
+LED_MIN_PAIRS = 100
+LED_NOISE_S = 1.0            # with such a fit, a deviation up to this is this check's own error
 
 
 # ----------------------------------------------------------------------------- inputs
@@ -92,6 +102,28 @@ def find_inputs(op):
         lfp_ts=lfp_ts if lfp_ts is not None and lfp_ts.exists() else None,
         phy=_one(["*_sorting_output/phy_export", "phy_export"], op),
     )
+
+
+def led_fit(op):
+    """Step 2's LED/DIO fit of this session: ``{'good', 'max_error_s', ...}``, or None
+    without a readable ``sync_qc.json``. ``good`` means the pulses themselves show that
+    the video clock is right over the whole session."""
+    f = Path(op) / "sync_qc.json"
+    if not f.is_file():
+        return None
+    try:
+        qc = json.loads(f.read_text())
+        fit = qc["fit"]
+        seg = [abs(float(r)) for _t, r in fit.get("segment_resid", []) if r == r]
+        out = dict(n_pairs=int(fit["n_pairs"]),
+                   match=min(float(fit["match_frac_video"]), float(fit["match_frac_dio"])),
+                   max_error_s=max([float(fit["resid_p95_abs"])] + seg))
+    except (KeyError, TypeError, ValueError, OSError):
+        return None
+    out["good"] = bool(qc.get("accepted", True) and not qc.get("failures")
+                       and out["n_pairs"] >= LED_MIN_PAIRS and out["match"] >= LED_MIN_MATCH
+                       and len(seg) > 0 and out["max_error_s"] <= LED_MAX_S)
+    return out
 
 
 def video_speed(coords_csv, seconds_csv, dt=DT):
@@ -682,7 +714,25 @@ def run(op, out_dir=None, repair=False, with_offset=False, in_place=False, auto=
     report = dict(op=str(op), source=source, assessment=res, windows=lags.to_dict("records"))
     code = EXIT_OK
 
+    led = led_fit(op)
+    if led is not None:
+        report["led_fit"] = led
+    proven = res["status"] == "FAIL" and led is not None and led["good"]
+    if proven:
+        off = float(res.get("max_dev_from_phys_s", np.inf))
+        report["overruled_by_led"] = True
+        print(f"[clock-qc] {op.name}: step 2 paired {led['n_pairs']} LED pulses, all stretches of the "
+              f"session within {led['max_error_s'] * 1000:.0f} ms: the video clock is right. NOT changed.")
+        if off > LED_NOISE_S:
+            print("*" * 72)
+            print(f"[clock-qc] {op.name}: but behaviour and ephys are up to {off:.1f} s apart. Look for "
+                  f"gaps in the recording (spliced_gaps.json) or a wrong recording/video pair.")
+            print("*" * 72)
+            code = EXIT_REVIEW if auto else (EXIT_FAIL if strict else EXIT_OK)
+
     eligible = res["status"] == "FAIL" or (repair and not auto and res["status"] == "WARN")
+    if proven and (auto or in_place):
+        eligible = False
     if (repair or auto) and eligible and "slope" in res:
         s = pd.read_csv(inp["seconds"]).iloc[:, 1].to_numpy(float)
         s_anchor = float(s[min(int(round(anchor_sec * VIDEO_FPS)), len(s) - 1)])
@@ -746,7 +796,7 @@ def run(op, out_dir=None, repair=False, with_offset=False, in_place=False, auto=
                       f"use --auto to apply)")
     with open(out_dir / "clock_qc.json", "w") as fh:
         json.dump(report, fh, indent=1, default=float)
-    if res["status"] == "FAIL" and code == EXIT_OK:
+    if res["status"] == "FAIL" and code == EXIT_OK and not proven:
         print("*" * 72)
         print(f"[clock-qc] {op.name}: behaviour and ephys clocks DISAGREE "
               f"({res.get('drift_s_per_h', np.nan):+.1f} s/h). Re-run step 2, or "
