@@ -10,6 +10,7 @@ What goes into the NWB file
         * "DLC_Position"  DeepLabCut body parts, centered on mid_brain
         * "Metrics"       per-frame camera id and extracted frame index
         * "Trials_Data"   one row per transition from the trial-summary .txt
+        * "Trials"        one row per planned trial (trial_table.py)
 
 Command line options
     --rat_nr N          rat number used when RecordingMeta.xlsx has none (default 1)
@@ -76,6 +77,7 @@ for _p in (str(_SRC_DIR), str(_TOOLS_DIR)):
 
 from tools import process_dataframe as pdf
 from tools import session_geometry
+import trial_table  # one row per trial, beside this script
 from tools.pathnames import (
     find_paths,
     find_session_folders,
@@ -979,6 +981,16 @@ if __name__ == '__main__':  # run as a script, not imported
 
         output_path = str(op_dir / output_name)
 
+        # trial windows read off the same clock the positions use — the .txt
+        # "Sync Seconds" cannot be compared with Position.timestamps
+        pos_windows = (trial_windows_on_position_clock(df)
+                       or trial_windows_on_position_clock(df_coordinates_with_frames))
+        try:
+            all_trials = trial_table.trial_rows(op_dir, df, pos_windows)    # one row per trial, None: no RecordingMeta
+        except Exception as e:                                             # never lose the behaviour over it
+            print(f"No '{trial_table.NAME}' table: {type(e).__name__}: {e}")
+            all_trials = None
+
         # open the session nwb file
         # Step 8 (export_sleep_nwb.py) creates this file with the LFP / EMG /
         # motion the sleep scorer reads, and a scorer's result may already be
@@ -998,6 +1010,8 @@ if __name__ == '__main__':  # run as a script, not imported
                 replace += KEYPOINTS_NAMES
             if df_txt is not None:
                 replace.append(table_name)
+            if all_trials is not None:
+                replace.append(trial_table.NAME)
             dropped = drop_behavior_outputs(output_path, behavior_name, replace)
             if dropped:
                 print(f"Replacing existing behaviour in the NWB: {', '.join(dropped)}")
@@ -1049,16 +1063,14 @@ if __name__ == '__main__':  # run as a script, not imported
         # the trials table needs the trial-summary .txt
         has_trial_txt = df_txt is not None
         if has_trial_txt:
-            # trial windows read off the same clock the positions use — the .txt
-            # "Sync Seconds" cannot be compared with Position.timestamps
-            pos_windows = trial_windows_on_position_clock(df)
-            if not pos_windows:
-                pos_windows = trial_windows_on_position_clock(df_coordinates_with_frames)
             trials_table = create_trials_table(df_txt, table_name, table_description,
                 goal_node,
                 session_scalars=session_scalars,
                 position_clock_windows=pos_windows)
             behavior_add(behavior_module, trials_table)
+        if all_trials is not None:
+            behavior_add(behavior_module, trial_table.to_nwb(all_trials))
+            print(f"  one row per trial: {len(all_trials)} trials")
         # save the nwbfile (its path was resolved before the file was opened)
         if nwb_io is not None:
             # Appending in place: the file already holds step 8's LFP/EMG/motion

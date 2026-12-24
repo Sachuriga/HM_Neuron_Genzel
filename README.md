@@ -838,7 +838,8 @@ Writes `<op>/Rat<N>_<YYYYMMDD>.nwb` (atomic write via `.tmp.nwb`) or, when step 
   - `Position` — one `SpatialSeries` per tracked entity (`Rat`, `Researcher`, `JP_S`, `JP_L`), pixel units, timestamps on the stitched-seconds clock;
   - `DLC_Position` — per-bodypart series (mid-brain-centred), if step d ran;
   - `Metrics` — `region_id`, `extracted_frame_idx`;
-  - `Trials_Data` (`DynamicTable`) — per-node-transition rows from the tracker `.txt`, plus **`Trial_start_s` / `Trial_end_s`** (trial windows on the position/spike clock — the *only* trial times comparable with positions; `Trial_start_time`/`Trial_end_time` are on the incompatible behavioural-sync clock).
+  - `Trials_Data` (`DynamicTable`) — per-node-transition rows from the tracker `.txt`, plus **`Trial_start_s` / `Trial_end_s`** (trial windows on the position/spike clock — the *only* trial times comparable with positions; `Trial_start_time`/`Trial_end_time` are on the incompatible behavioural-sync clock);
+  - `Trials` (`TimeIntervals`) — **one row per planned trial**, also those in which the rat hardly moved (they have no row in `Trials_Data`): `start_time`/`stop_time` on the position/spike clock, type, start node, goal, put-down node, goal reached, end reason, path. Read it with `nwb.processing["Behavior"]["Trials"].to_dataframe()`; `python trial_table.py <op folder>` adds it to an NWB that exists already.
 
 ### Step u — Add Curated Units to NWB
 
