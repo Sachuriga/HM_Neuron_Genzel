@@ -75,6 +75,22 @@ def test_file_prefix_lists_the_folder_once(tmp_path, monkeypatch):
     assert session_prefix.prefixed(tmp_path, "summary.pdf") == "Rat6_20260707_091045_summary.pdf"
 
 
+def test_file_prefix_uses_the_date_alone_only_without_any_time(tmp_path):
+    import session_prefix
+    jacky = tmp_path / "Rat_Hm_Ephys_Rat1_389236_20201005_postsleep"
+    jacky.mkdir()
+    (jacky / "Rat1_20201005.nwb").write_text("")
+    session_prefix._file_prefix.cache_clear()
+    assert session_prefix.file_prefix(jacky) == "Rat1_20201005_000000_"
+    (jacky / "Rat1_389236_20201005_131502_sorting_output").mkdir()
+    session_prefix._file_prefix.cache_clear()
+    assert session_prefix.file_prefix(jacky) == "Rat1_20201005_131502_"
+    deep = tmp_path / "op"
+    (deep / "sub").mkdir(parents=True)
+    (deep / "sub" / "Rat2_20260101_080000_x.nwb").write_text("")
+    assert session_prefix.file_prefix(deep) == "Rat2_20260101_080000_"
+
+
 # ------------------------------------------------------------------- add_units
 def test_step_u_does_not_take_a_macos_sidecar_for_the_nwb(tmp_path):
     pytest.importorskip("pynwb")

@@ -32,7 +32,8 @@ def _from_name(name: str) -> str:
 
 def file_prefix(output_folder) -> str:
     """Derive ``'Rat6_20260707_091045_'`` from the session identity in
-    ``output_folder`` (``.nwb`` name > ``*_sorting_output`` folder > folder name).
+    ``output_folder`` (``.nwb`` name > ``*_sorting_output`` folder > folder name;
+    a name without a time only counts when none of the three has one).
     Returns ``''`` if nothing parseable is found (callers fall back to no prefix).
 
     The answer is remembered per folder for the life of the process: finding it
@@ -44,18 +45,20 @@ def file_prefix(output_folder) -> str:
 @lru_cache(maxsize=None)
 def _file_prefix(output_folder: str) -> str:
     op = Path(output_folder)
-    # the files directly in the folder first; the whole tree is only listed when
-    # none of them names the session
-    for nwbs in (op.glob("*.nwb"), op.glob("**/*.nwb")):
-        for nwb in sorted(nwbs):
-            p = _from_name(nwb.stem)
-            if p:
-                return p
-    for d in sorted(op.glob("*_sorting_output")):
-        p = _from_name(d.name)
+    names = [n.stem for n in sorted(op.glob("*.nwb"))]
+    names += [d.name for d in sorted(op.glob("*_sorting_output"))] + [op.name]
+    # a name that carries the time wins over one with the date only: Rat6_20260707.nwb
+    # beside Rat6_..._20260707_091045_..._sorting_output is session ..._091045_
+    for find in (_SESSION_RE.search, _date_only_prefix):
+        for name in names:
+            if find(name):
+                return _from_name(name)
+    # the whole tree is only listed when none of them names the session
+    for nwb in sorted(op.glob("**/*.nwb")):
+        p = _from_name(nwb.stem)
         if p:
             return p
-    return _from_name(op.name)
+    return ""
 
 
 def prefixed(output_folder, name: str) -> str:
