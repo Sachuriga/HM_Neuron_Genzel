@@ -43,6 +43,7 @@ import cv2
 # at startup — changing it here without redrawing the ROI would silently shift the
 # polygon off the maze.
 DISPLAY_SIZE = (1176, 712)      # (width, height)
+NO_RESEARCHER_ARM_MS = 3000     # nobody in view for this long: the researcher has left the rat
 from ultralytics import YOLO 
 import os
 import re
@@ -423,6 +424,7 @@ class Tracker:
         # researcher who just placed the rat at the start node (e.g. on a
         # schedule-forced trial) can't immediately end it. Reset each trial start.
         self.researcher_rat_end_armed = False
+        self.no_researcher_since_ms = None
         self.last_detection_boxes = []  # cached boxes for skipped frames
 
     def run_vid(self):
@@ -794,6 +796,7 @@ class Tracker:
             self.researcher_goal_timer = 0.0
             self.pickup_timer = 0.0
             self.researcher_rat_end_armed = False  # re-arm only after rat separates from researchers this trial
+            self.no_researcher_since_ms = None
             
             self.pos_centroid = node
             self.centroid_list.append(self.pos_centroid)
@@ -1255,7 +1258,16 @@ class Tracker:
         # End the trial when a researcher is within 150px of the rat.
         if researcher_trigger_allowed and not is_schedule_only_type:
             _closest_to_rat = self.closest_researcher_to(self.pos_centroid)
-            if _closest_to_rat is not None:
+            if _closest_to_rat is None:
+                # Nobody in view for 3 s: the researcher has left. At the outer edge he
+                # comes back into view already within 150px and would never arm the rule.
+                # Only with the separate cameras: the stitched detector skips still frames.
+                if self.no_researcher_since_ms is None:
+                    self.no_researcher_since_ms = self.frame_time
+                elif self.cameras is not None and self.frame_time - self.no_researcher_since_ms >= NO_RESEARCHER_ARM_MS:
+                    self.researcher_rat_end_armed = True
+            else:
+                self.no_researcher_since_ms = None
                 _res_rat_dist = points_dist(_closest_to_rat, self.pos_centroid)
                 # Arm only after the rat has moved clear of every researcher
                 # this trial; until then a researcher lingering from placing

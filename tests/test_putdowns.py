@@ -86,3 +86,40 @@ def test_a_gap_without_a_move_or_without_a_researcher_is_no_putdown():
     alone = more + [(n + i, (n + i) / FPS, away, [], True) for i in range(20 * FPS, 40 * FPS)]
     assert len(P.find_putdowns(f + still, NODES, FPS)) == 2
     assert len(P.find_putdowns(f + alone, NODES, FPS)) == 2
+
+
+def _held_then_put(first, then, researcher_px=20, gap=3):
+    """The researcher shows the rat near `first`, carries it on and puts it on `then`."""
+    f = _session(["106"], ["421"])
+    t = len(f)
+
+    def add(s, rat, *res):
+        nonlocal t
+        for _ in range(int(s * FPS)):
+            f.append((t, t / FPS, rat, list(res), True))
+            t += 1
+
+    a, b = NODES[first], NODES[then]
+    add(25, None)
+    add(4, a, (a[0] + researcher_px, a[1]))
+    add(gap, None, a)
+    add(3, b, (b[0] + 60, b[1]))
+    add(15, b)
+    return P.find_putdowns(f, NODES, FPS)
+
+
+def test_rat_in_the_hand_near_another_node_is_no_putdown():
+    """Rat1 20260326 trial 3: held near 406, put on 317 as planned 7 s later."""
+    pd = _held_then_put("406", "317")
+    assert [p.node for p in pd] == ["106", "406"]
+    put, gone = P.not_in_hand(pd, [NODES["106"], NODES["317"]])
+    assert [p.node for p in put] == ["106", "317"] and [p.node for p in gone] == ["406"]
+    assert put[1].time == pytest.approx(pd[1].time + 7, abs=.1)
+    # put down on another node than planned: still found; and nothing changes when the first place was right
+    for plan in ("202", "406"):
+        assert P.not_in_hand(pd, [NODES["106"], NODES[plan]]) == (pd, [])
+
+
+def test_a_rat_that_left_the_researcher_was_put_down():
+    pd = _held_then_put("406", "317", researcher_px=120)
+    assert P.not_in_hand(pd, [NODES["106"], NODES["317"]]) == (pd, [])

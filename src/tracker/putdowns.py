@@ -14,7 +14,8 @@ trial, on the frame the tracker started them, and nothing else (shortest gap 21.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from bisect import bisect_left
+from dataclasses import dataclass, field, replace
 
 MIN_GAP_S = 8.0           # rat not seen for this long before it is put down
 MIN_MOVE_PX = 90          # and seen again at least this far away (display pixels)
@@ -23,6 +24,9 @@ STAY_S, STAY_SHARE = 10.0, 0.35   # and the rat is seen in this share of the nex
 NODE_PX = 90              # a put-down belongs to a start node within this distance (one node off is usual)
 CLEAR_PX = 40             # another matching must be worse by this much per changed trial
 GOAL_PX = 100             # the rat was at the goal at the end of the trial
+HELD_S = 15.0             # a rat shown in the hand is put down within this time ...
+HELD_PX, HELD_SHARE = 60, 0.8     # ... and until then a researcher is this near in this share of the frames
+HELD_GAP_S = 1.0          # carried on: not seen for this long, then seen MIN_MOVE_PX away
 
 
 @dataclass
@@ -33,6 +37,7 @@ class Putdown:
     node: str
     gap: float                     # s without a rat before it
     last_pos: tuple | None = None  # where the rat was before the next pick-up
+    later: tuple = ()              # put-downs a few seconds later, if the rat may still have been in the hand here
 
 
 def _dist(a, b):
@@ -65,10 +70,45 @@ def find_putdowns(frames, nodes, fps):
             continue
         if out:
             out[-1].last_pos = frames[a][2]
-        out.append(Putdown(fr[0], fr[1], tuple(fr[2]), nearest_node(fr[2], nodes), gap))
+        out.append(Putdown(fr[0], fr[1], tuple(fr[2]), nearest_node(fr[2], nodes), gap,
+                           later=_later(frames, seen, b, nodes, fps)))
     if out and seen:
         out[-1].last_pos = tuple(frames[seen[-1]][2])
     return out
+
+
+def _later(frames, seen, b, nodes, fps):
+    """The rat may still be held at ``frames[b]``: places where it is seen again within ``HELD_S``,
+    ``MIN_MOVE_PX`` away after a short gap, while a researcher was right beside it until then."""
+    fr, out, near = frames[b], [], []
+    k = bisect_left(seen, b)
+    for a, c in zip(seen[k:], seen[k + 1:]):
+        near.append(min((_dist(frames[a][2], r) for r in frames[a][3]), default=1e9) <= HELD_PX)
+        if frames[c][1] - fr[1] > HELD_S or sum(near) < HELD_SHARE * len(near):
+            break
+        gap, pos = frames[c][1] - frames[a][1], frames[c][2]
+        if gap < HELD_GAP_S or _dist(pos, fr[2]) < MIN_MOVE_PX:
+            continue
+        after = [f for f in frames[c:c + int(STAY_S * fps)] if f[4]]
+        if sum(f[2] is not None for f in after) >= STAY_SHARE * max(len(after), 1):
+            out.append(Putdown(frames[c][0], frames[c][1], tuple(pos), nearest_node(pos, nodes), gap))
+            break
+    return tuple(out)
+
+
+def not_in_hand(putdowns, starts):
+    """A rat held near another node looks like a put-down there. Where a put-down is not at the start
+    of its trial, but the rat was on that start a few seconds later (:func:`_later`), the later one
+    counts. Returns the put-downs and the ones replaced; nothing changes without one per trial."""
+    if len(putdowns) != len(starts):
+        return putdowns, []
+    out, gone = [], []
+    for p, s in zip(putdowns, starts):
+        q = next((q for q in p.later if _dist(q.pos, s) <= NODE_PX), None) if _dist(p.pos, s) > NODE_PX else None
+        if q is not None:
+            gone.append(p)
+        out.append(p if q is None else replace(q, gap=p.gap + q.time - p.time, last_pos=p.last_pos))
+    return out, gone
 
 
 @dataclass
@@ -138,7 +178,6 @@ def without_surplus(putdowns, starts, goals):
     """More put-downs than trials (the researcher led the rat by hand for a while and let it go again):
     leaves out the surplus ones, but only when every trial then has a put-down of its own and leaving
     out any other one would fit clearly worse. Returns the put-downs to use and the ones left out."""
-    from dataclasses import replace
     from itertools import combinations
     from scipy.optimize import linear_sum_assignment
     n, m = len(putdowns), len(starts)

@@ -548,7 +548,7 @@ def test_a_trial_starts_when_the_rat_is_put_down_for_it(tmp_path, monkeypatch, c
 def test_put_downs_hold_a_trial_back_only_when_they_fit_the_plan(monkeypatch, put_at, plan, holds):
     from types import SimpleNamespace as N
     monkeypatch.setenv("TRIAL_ORDER_CHECK", "1")
-    put = [N(time=60. * k + 5, pos=STITCHED[n], node=n, last_pos=STITCHED[GOAL]) for k, n in enumerate(put_at)]
+    put = [N(time=60. * k + 5, pos=STITCHED[n], node=n, last_pos=STITCHED[GOAL], later=()) for k, n in enumerate(put_at)]
     t = N(start_point=None, special_start_seconds={}, special_end_seconds={}, special_trials=[],
           unnormal_intervals=[], vid_fps=FPS, num_trials=len(plan), nodes_dict=STITCHED,
           start_nodes=list(plan), goal_nodes=[GOAL] * len(plan), cameras=N(putdowns=put))
@@ -651,3 +651,25 @@ def test_files_for_the_later_steps(tmp_path):
     sx, sy, wide, high = session_geometry.scale(op)
     assert sx == sy == geo["px_per_m"] and wide == pytest.approx(1176 / sx) and high == pytest.approx(712 / sx)
     assert session_geometry.scale(tmp_path / "ip") == (1176 / 9, 712 / 5, 9., 5.)
+
+
+def test_researcher_comes_back_into_view_beside_the_rat(tmp_path):
+    """Rat1 20260330 trial 14: the rat sits at the edge, the researcher left the view close to it and
+    comes back close to it. The trial ends when the rat is taken, not when the next one starts."""
+    w = World().stay(5, "416", person="416")
+    b = np.array(xy("416"))
+    t0 = w.t
+    for k in range(round(2 * FPS)):                                       # never seen farther than 150 px
+        w._add(b, b + [-62 - 30 * k / (2 * FPS), 0])
+    w.stay(8, "416")
+    back = w.t
+    w.stay(2, "416", person=(b[0] - 80, b[1]))
+    w.stay(20)
+    w.carry("416", "110")
+    w.put("110")
+    w.walk(way("110", GOAL)).stay(5, GOAL)
+    x = metafile(tmp_path / "ip", ("416", "110"), [GOAL] * 2, [1, 1])
+    r = summary(track(w, x, tmp_path / "op", "cameras"), tmp_path / "op")
+    (s, e, why), second = trials(r)
+    assert s == t0 and e == pytest.approx(back, abs=.1) and why == "researcher near rat 150px"
+    assert second[2] == "normal reached goal"

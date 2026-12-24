@@ -66,6 +66,7 @@ def starts(t):
         goals = [t.nodes_dict.get(str(g)) for g in t.goal_nodes[:n]]
         plan = [t.nodes_dict[str(s)] for s in t.start_nodes[:n]], goals + [None] * (n - len(goals))
         put, _ = putdowns.without_surplus(c.putdowns, *plan)
+        put, _ = putdowns.not_in_hand(put, plan[0])
         if len(put) != n:
             return None
         m = putdowns.match_session(put, *plan)
@@ -101,7 +102,9 @@ def _check(t):
     pd_ = putdowns.find_putdowns(t.detections.frames(), t.nodes_dict, t.vid_fps or 30)
     goal_xy = [t.nodes_dict.get(g) for g in goals] + [None] * (len(starts) - len(goals))
     pd_, surplus = putdowns.without_surplus(pd_, [t.nodes_dict[s] for s in starts], goal_xy)
+    pd_, held = putdowns.not_in_hand(pd_, [t.nodes_dict[s] for s in starts])
     m = putdowns.match_session(pd_, [t.nodes_dict[s] for s in starts], goal_xy)
+    m.notes += [f"rat still in the hand at {int(p.time // 60)}:{p.time % 60:04.1f} near {p.node}, put down later on the planned node" for p in held]
     m.notes += [f"left out: put-down at {int(p.time // 60)}:{p.time % 60:04.1f} near {p.node}, the others fit every trial" for p in surplus]
     tracked = len(t.trial_times)
     lines = ["TRIAL ORDER CHECK" + (" (after tracking with the corrected plan)" if again else "")]
