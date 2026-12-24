@@ -1384,17 +1384,21 @@ class Tracker:
         # whenever a trial ended for any other reason (researcher pickup, timeout,
         # scheduled end), which shows up as a jump back to the goal node in the
         # raw trace and inflates the path length the distance score is built on.
-        if rat_reached_goal and self.goal_location is not None:
+        # A ten-minute trial that ends on time had the goal somewhere on the way: the rat
+        # is usually elsewhere by then, so there only its place at the end counts.
+        ends_at_goal = rat_reached_goal and (not reason.startswith("NGL") or
+            (dist_to_goal_at_end is not None and dist_to_goal_at_end <= self.goal_node_radius))
+        if ends_at_goal and self.goal_location is not None:
             self.pos_centroid = self.goal_location
             self.centroid_list.append(self.pos_centroid)
 
-        # If the rat reached the goal, force-record the goal node in the path.
+        # If the trial ends at the goal, force-record the goal node in the path.
         # Without this, the node-detection loop in annotate_frame is skipped
         # (record_detections is about to be False), so the goal node often
         # never appears in saved_nodes even though the rat reached it.
         goal_injected = False
         last_saved_before = self.saved_nodes[-1] if self.saved_nodes else None
-        if rat_reached_goal:
+        if ends_at_goal:
             goal_name_str = (str(self.current_goal_name)
                              if getattr(self, 'current_goal_name', None) is not None else None)
             if goal_name_str is not None and (not self.saved_nodes or self.saved_nodes[-1] != goal_name_str):

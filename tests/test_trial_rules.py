@@ -705,3 +705,22 @@ def test_researcher_walks_past_the_rat(tmp_path, takes_it):
         assert first_[2] == "researcher near rat 150px" and first_[1] == pytest.approx(near_, abs=.1)
     else:
         assert first_[2] == "normal reached goal" and first_[1] == first(w, GOAL, 25, t0)
+
+
+@pytest.mark.parametrize("at_goal", [False, True])
+def test_the_path_of_a_ten_minute_trial_ends_where_the_rat_is(tmp_path, at_goal):
+    """The goal was added to the path when the ten minutes were over, also with the rat far from it."""
+    w = World().stay(5, "205", person="205")
+    t0 = w.put("205")
+    w.walk(way("205", GOAL)).stay(5, GOAL)
+    out = way(GOAL, "401")
+    w.run_for(t0 + 560 - w.t, out)
+    here = min(out, key=lambda n: np.hypot(*np.subtract(xy(n), w.rat[-1])))
+    last = GOAL if at_goal else "401"
+    if here != last:
+        w.walk(way(here, last))
+    w.stay(t0 + 620 - w.t, last)
+    r = both_ways(w, tmp_path, ("205",), [GOAL], [4])
+    (s, e, why), = trials(r)
+    path = r["path"][0].strip(",").split(",")
+    assert why == "NGL 10min timeout" and GOAL in path and path[-1] == last
